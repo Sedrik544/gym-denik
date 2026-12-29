@@ -1,6 +1,8 @@
 # Gym deník
 
-Tréninkový deník bez předplatného. Data zůstávají jen v telefonu, žádný účet ani server.
+Trenér v telefonu bez předplatného: řekne, co dnes cvičit, přeskládá plán, když něco vynecháš nebo tě něco bolí, a každému svalu dá rank podle toho, kolik zvedá. Data zůstávají jen v telefonu, žádný účet ani server.
+
+Aplikace běží na https://sedrik544.github.io/gym-denik/
 
 ## Jak je to postavené
 
@@ -10,9 +12,14 @@ Tréninkový deník bez předplatného. Data zůstávají jen v telefonu, žádn
 | --- | --- |
 | `index.html` | kostra stránky a spodní menu |
 | `css/styl.css` | vzhled, barvy jsou nahoře na jednom místě |
-| `js/cviky.js` | seznam cviků – tady se nejsnáz začíná s úpravami |
-| `js/data.js` | ukládání a výpočty, nic nekreslí |
-| `js/app.js` | obrazovky a co dělají tlačítka |
+| `js/cviky.js` | seznam cviků a jejich normy – tady se nejsnáz začíná s úpravami |
+| `js/trener.js` | skládá plán, přesouvá vynechané cviky, šetří bolavá místa, navrhuje váhy |
+| `js/ranky.js` | počítá rank každého svalu, hranice ranků jsou nahoře v `STUPNE` |
+| `js/data.js` | ukládání, záloha, historie a rekordy |
+| `js/obrazovky.js` | co je na které obrazovce |
+| `js/kresleni.js` | postava, odznaky, činka a grafy |
+| `js/app.js` | co dělají tlačítka |
+| `js/telo.js` | tvary svalů, cizí kresba (viz dole) |
 | `sw.js` | provoz bez internetu a nové verze |
 | `manifest.webmanifest`, `ikony/` | jméno a ikona na ploše telefonu |
 | `test/` | testy |
@@ -22,17 +29,33 @@ Testy (potřebuješ Node.js 22 nebo novější): `npm test`.
 
 **Po každé změně aplikace spusť `npm run verze`.** Jinak telefony nepoznají, že vyšla nová verze, a nechají si starou.
 
+## Jak přemýšlí trenér
+
+- Plán je vždycky na 14 dní dopředu. Rozdělení svalů záleží na počtu dní, úrovni a vybavení.
+- Vynechaný trénink nebo cvik se rozdělí do dalších dnů: přidá se série, nebo celý cvik. Nejvýš 3 věci navíc za den.
+- Po třech a více vynechaných trénincích se nic nedohání. První dva dny jsou lehčí.
+- Když něco bolí, zmizí všechny cviky, které to místo namáhají, i ty, kde jen pomáhá.
+- Když dáš ve všech sériích horní počet opakování, příště navrhne víc kg.
+
+## Jak se počítá rank
+
+Odhad maxima z nejlepší série (Epleyho vzorec) ÷ tělesná váha ÷ norma cviku. Počítají se jen série od 3 opakování, aby rank nikoho nenutil zkoušet maximálky. Normy jsou přibližné a vymyšlené pro tuhle aplikaci, nejsou to oficiální tabulky. Celkový rank je průměr všech 11 svalů.
+
 ## Etapy
 
-- [x] **1. Základ** – zápis tréninku, minulé váhy, historie a její opravy, 47 cviků i vlastní, záloha
-- [ ] **2. Na svém iPhonu** – vlastní adresa na internetu, ikona na ploše, provoz bez internetu
-- [ ] **3. Plány a pauza** – tréninkové plány, časovač pauzy
-- [ ] **4. Pokrok** – grafy síly, osobní rekordy, tělesná váha a míry
-- [ ] **5. Ranky** – body, ranky a kartička k poslání kamarádům
-- [ ] **6. Kamarádi** – návod na instalaci, zkouška s kamarády, doladění
+- [x] **1. Základ** – zápis tréninku, historie, záloha
+- [x] **2. Na internetu** – vlastní adresa, ikona na ploše, provoz bez internetu
+- [x] **3. Trenér** – denní plán, vynechávání, bolest, časovač pauzy, návrh váhy
+- [x] **4. Ranky a pokrok** – rank každého svalu, kartička pro kamarády, grafy, rekordy, tělesná váha
+- [ ] **5. V posilovně** – vyzkoušet na skutečném iPhonu při tréninku a doladit
+- [ ] **6. Kamarádi** – zkouška s kamarády, míry těla
 
 ## Rozhodnutí
 
-- Pro mě a kamarády, zdarma, hlavně na iPhone.
+- Pro mě a kamarády, zdarma, hlavně na iPhone. Černé pozadí.
 - Data jen v telefonu. Id cviku v `js/cviky.js` se nikdy nemění, jinak se rozbije historie.
-- Ranky se počítají v telefonu každého zvlášť. Společný žebříček by potřeboval server.
+- Rank je podle zvednuté váhy, každý sval zvlášť. Společný žebříček by potřeboval server.
+
+## Poděkování
+
+Tvary svalů v `js/telo.js` jsou z projektu [react-native-body-highlighter](https://github.com/HichamELBSI/react-native-body-highlighter), licence MIT, znění je v `js/telo-LICENSE.txt`. Písmo Archivo má licenci v `fonts/LICENSE-archivo.txt`.

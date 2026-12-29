@@ -3,21 +3,25 @@
 //
 // Jak vypadají data:
 //   stav = {
-//     verze: 1,
-//     vlastniCviky: [{ id, nazev, partie, vybaveni, skryty? }],
+//     verze: 2,
+//     profil: null nebo { jmeno, dny, uroven, cil, vybaveni, vaha, tabulka, pauza },
+//     plan, bolesti,                   // popis je v trener.js
+//     vahy: [{ kdy, kg }],             // tělesná váha v čase
+//     vlastniCviky: [{ id, nazev, sval, vybaveni, skryty? }],
 //     treninky: [trenink, ...],        // hotové tréninky
 //     rozdelany: trenink nebo null,    // trénink, který právě běží
 //   }
-//   trenink = { id, nazev, zacatek, konec, cviky: [{ cvikId, serie: [{ kg, opak, hotovo }] }] }
+//   trenink = { id, nazev, zacatek, konec, vaha, planDen, cviky: [{ cvikId, serie: [{ kg, opak, hotovo }] }] }
 //   zacatek a konec jsou čísla z Date.now() (milisekundy)
 
-import { CVIKY, PARTIE, VYBAVENI } from './cviky.js';
+import { CVIKY, SVALY, KLOUBY, VYBAVENI } from './cviky.js';
+import { odhadMaxima } from './ranky.js';
 
 export const KLIC = 'gym-denik';
-export const VERZE = 1;
+export const VERZE = 2;
 
 export function prazdnyStav() {
-  return { verze: VERZE, vlastniCviky: [], treninky: [], rozdelany: null };
+  return { verze: VERZE, profil: null, plan: null, bolesti: [], vahy: [], vlastniCviky: [], treninky: [], rozdelany: null };
 }
 
 export function noveId() {
@@ -44,6 +48,45 @@ export function celeCislo(text, max = 1000) {
 const jeCislo = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 const jeText = (t) => typeof t === 'string' && t.length > 0;
 
+const jeDen = (t) => typeof t === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t);
+const mista = (m) => (Array.isArray(m) ? m : []).filter((x) => x in SVALY || x in KLOUBY);
+
+// První verze aplikace měla jen hrubé partie.
+const STARE_PARTIE = { Prsa: 'prsa', Záda: 'zada', Ramena: 'ramena', Biceps: 'biceps', Triceps: 'triceps', Nohy: 'stehna', Břicho: 'bricho' };
+
+export function opravProfil(p) {
+  if (!p || !Array.isArray(p.dny) || !jeCislo(p.vaha)) return null;
+  const dny = [...new Set(p.dny)].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort().slice(0, 6);
+  if (!dny.length || p.vaha < 25 || p.vaha > 300) return null;
+  const zeSeznamu = (x, seznam) => (seznam.includes(x) ? x : seznam[0]);
+  return {
+    jmeno: typeof p.jmeno === 'string' ? p.jmeno.trim().slice(0, 20) : '',
+    dny, vaha: p.vaha,
+    uroven: zeSeznamu(p.uroven, [1, 2, 3]),
+    cil: zeSeznamu(p.cil, ['svaly', 'sila', 'kondice']),
+    vybaveni: zeSeznamu(p.vybaveni, ['posilovna', 'cinky', 'doma']),
+    tabulka: zeSeznamu(p.tabulka, ['muzi', 'zeny']),
+    pauza: jeCislo(p.pauza) && p.pauza >= 15 && p.pauza <= 600 ? p.pauza : 90,
+  };
+}
+
+function opravPlan(plan) {
+  if (!plan || typeof plan.dny !== 'object' || !plan.dny) return null;
+  const dny = {};
+  for (const [datum, d] of Object.entries(plan.dny)) {
+    if (!jeDen(datum) || !d || !Array.isArray(d.cviky) || !['ceka', 'hotovo', 'vynechano', 'volno'].includes(d.stav)) continue;
+    dny[datum] = {
+      typ: String(d.typ), stav: d.stav, navic: jeCislo(d.navic) ? d.navic : 0, ...(d.zlehka ? { zlehka: true } : {}),
+      cviky: d.cviky.filter((c) => c && jeText(c.cvikId) && Number.isInteger(c.serie) && c.serie > 0 && c.serie <= 10)
+        .map((c) => ({ cvikId: c.cvikId, serie: c.serie, ...(jeText(c.duvod) ? { duvod: c.duvod } : {}), ...(c.navic ? { navic: 1 } : {}) })),
+    };
+  }
+  const zmeny = (Array.isArray(plan.zmeny) ? plan.zmeny : [])
+    .filter((z) => z && jeDen(z.kdy) && Array.isArray(z.polozky))
+    .map((z) => ({ ...z, polozky: z.polozky.filter((x) => x && jeDen(x.datum) && jeText(x.cvikId)) }));
+  return { dny, zmeny };
+}
+
 function opravTrenink(t) {
   if (!t || !jeText(t.id) || !jeCislo(t.zacatek) || !Array.isArray(t.cviky)) return null;
   return {
@@ -51,10 +94,15 @@ function opravTrenink(t) {
     nazev: typeof t.nazev === 'string' ? t.nazev.slice(0, 60) : '',
     zacatek: t.zacatek,
     konec: jeCislo(t.konec) ? t.konec : null,
+    vaha: jeCislo(t.vaha) && t.vaha > 0 ? t.vaha : null,
+    planDen: jeDen(t.planDen) ? t.planDen : null,
+    zlehka: t.zlehka === true,
     cviky: t.cviky
       .filter((c) => c && jeText(c.cvikId) && Array.isArray(c.serie))
       .map((c) => ({
         cvikId: c.cvikId,
+        ...(jeText(c.misto) ? { misto: c.misto } : {}),
+        ...(jeText(c.duvod) ? { duvod: c.duvod } : {}),
         serie: c.serie.filter(Boolean).map((s) => ({
           kg: jeCislo(s.kg) ? s.kg : null,
           opak: jeCislo(s.opak) ? s.opak : null,
@@ -74,12 +122,19 @@ export function zkontroluj(data) {
   }
   return {
     verze: VERZE,
+    profil: opravProfil(data.profil),
+    plan: opravPlan(data.plan),
+    bolesti: (Array.isArray(data.bolesti) ? data.bolesti : [])
+      .filter((b) => b && jeDen(b.od) && jeDen(b.do) && mista(b.mista).length)
+      .map((b) => ({ mista: mista(b.mista), od: b.od, do: b.do })),
+    vahy: (Array.isArray(data.vahy) ? data.vahy : []).filter((v) => v && jeCislo(v.kdy) && jeCislo(v.kg) && v.kg > 0).map(({ kdy, kg }) => ({ kdy, kg })),
     vlastniCviky: (Array.isArray(data.vlastniCviky) ? data.vlastniCviky : [])
       .filter((c) => c && jeText(c.id) && jeText(c.nazev))
       .map((c) => ({
         id: c.id,
         nazev: c.nazev.slice(0, 60),
-        partie: PARTIE.includes(c.partie) ? c.partie : 'Ostatní',
+        sval: c.sval in SVALY ? c.sval : STARE_PARTIE[c.partie] ?? 'jine',
+        dalsi: [],
         vybaveni: VYBAVENI.includes(c.vybaveni) ? c.vybaveni : 'jiné',
         skryty: c.skryty === true,
       })),
@@ -113,7 +168,7 @@ export function vsechnyCviky(stav) {
 
 export function najdiCvik(stav, id) {
   return vsechnyCviky(stav).find((c) => c.id === id)
-    ?? { id, nazev: 'Neznámý cvik', partie: 'Ostatní', vybaveni: 'jiné' };
+    ?? { id, nazev: 'Neznámý cvik', sval: 'jine', dalsi: [], vybaveni: 'jiné' };
 }
 
 // „Dřep“ a „drep“ mají při hledání znamenat totéž.
@@ -124,7 +179,7 @@ export function hledejCviky(stav, dotaz) {
   return vsechnyCviky(stav)
     .filter((c) => !c.skryty)
     .filter((c) => {
-      const text = bezHacku(`${c.nazev} ${c.partie} ${c.vybaveni}`);
+      const text = bezHacku(`${c.nazev} ${SVALY[c.sval] ?? 'ostatní'} ${c.vybaveni}`);
       return slova.every((s) => text.includes(s));
     });
 }
@@ -134,10 +189,19 @@ export function hledejCviky(stav, dotaz) {
 export const prazdnaSerie = () => ({ kg: null, opak: null, hotovo: false });
 
 export function novyTrenink(ted = Date.now()) {
-  return { id: noveId(), nazev: '', zacatek: ted, konec: null, cviky: [] };
+  return { id: noveId(), nazev: '', zacatek: ted, konec: null, vaha: null, planDen: null, zlehka: false, cviky: [] };
 }
 
-// Nový trénink se stejnými cviky a počtem sérií jako ten starý. Váhy se nabídnou jako „minule“.
+// Trénink podle dne z plánu.
+export function treninkZPlanu(stav, datum, ted = Date.now()) {
+  const den = stav.plan.dny[datum];
+  return {
+    ...novyTrenink(ted), planDen: datum, zlehka: den.zlehka === true,
+    cviky: den.cviky.map((c) => ({ cvikId: c.cvikId, ...(c.duvod ? { duvod: c.duvod } : {}), serie: Array.from({ length: c.serie }, prazdnaSerie) })),
+  };
+}
+
+// Nový trénink se stejnými cviky a počtem sérií jako ten starý.
 export function zopakuj(trenink, ted = Date.now()) {
   return {
     ...novyTrenink(ted),
@@ -162,12 +226,6 @@ export function historieCviku(stav, cvikId, pred = Infinity) {
     .filter((x) => x.serie.length > 0);
 }
 
-// Co nabídnout šedě v prázdném políčku: stejná série z minula, jinak předchozí série dneska.
-export function napoveda(serie, minule, i) {
-  const zdroj = minule[i] ?? serie[i - 1] ?? minule.at(-1);
-  return { kg: zdroj?.kg ?? null, opak: zdroj?.opak ?? null };
-}
-
 // Zůstanou jen odškrtnuté série. Cviky bez jediné série vypadnou.
 export function dokonci(trenink, ted = Date.now()) {
   return {
@@ -188,17 +246,18 @@ export function souhrn(trenink) {
   };
 }
 
-// Nejtěžší série s osou v tréninku, kvůli obrázku činky na úvodní obrazovce.
-export function nejtezsiSOsou(stav, trenink) {
-  let nej = null;
-  for (const c of trenink?.cviky ?? []) {
-    const cvik = najdiCvik(stav, c.cvikId);
-    if (cvik.vybaveni !== 'osa') continue;
-    for (const s of c.serie) {
-      if (s.hotovo && s.kg >= 20 && (!nej || s.kg > nej.kg)) nej = { cvik, kg: s.kg, opak: s.opak };
-    }
-  }
-  return nej;
+// Nejlepší výkon cviku: odhad maxima, u cviků bez váhy počet opakování.
+export const vykon = (s) => (s.kg > 0 ? odhadMaxima(s.kg, s.opak ?? 0) : s.opak ?? 0);
+export const nejVykon = (serie) => Math.max(0, ...serie.map(vykon));
+
+// Cviky, ve kterých trénink překonal všechny předchozí. První pokus se nepočítá.
+export function rekordy(stav, trenink) {
+  return trenink.cviky.flatMap((c) => {
+    const drive = historieCviku(stav, c.cvikId, trenink.zacatek).filter((h) => h.trenink.id !== trenink.id);
+    if (!drive.length) return [];
+    const nej = [...c.serie].sort((a, b) => vykon(b) - vykon(a))[0];
+    return nej && vykon(nej) > Math.max(...drive.map((h) => nejVykon(h.serie))) + 0.01 ? [{ cvikId: c.cvikId, serie: nej }] : [];
+  });
 }
 
 /* ---------- kotouče ---------- */
@@ -219,7 +278,7 @@ export function kotouceNaStranu(kg, osa = 20) {
   return Math.abs(zbyva) < 0.01 ? vysledek : null;
 }
 
-/* ---------- týden ---------- */
+/* ---------- týdny ---------- */
 
 export function pondeli(ted = Date.now()) {
   const d = new Date(ted);
@@ -228,14 +287,14 @@ export function pondeli(ted = Date.now()) {
   return d;
 }
 
-// Sedm dní tohoto týdne: jestli se v ten den cvičilo a jestli je to dnešek.
-export function tyden(stav, ted = Date.now()) {
-  const start = pondeli(ted);
-  const dnes = new Date(ted).toDateString();
-  const dny = new Set(stav.treninky.map((t) => new Date(t.zacatek).toDateString()));
-  return ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'].map((nazev, i) => {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    return { nazev, den: d.getDate(), cvicil: dny.has(d.toDateString()), dnes: d.toDateString() === dnes };
+// Kolik sérií jsi udělal v posledních týdnech, nejstarší první.
+export function serieTydnu(stav, pocet = 8, ted = Date.now()) {
+  return Array.from({ length: pocet }, (_, i) => {
+    const od = pondeli(ted);
+    od.setDate(od.getDate() - 7 * (pocet - 1 - i));
+    const po = new Date(od);
+    po.setDate(po.getDate() + 7);
+    const treninky = stav.treninky.filter((t) => t.zacatek >= od && t.zacatek < po);
+    return { od: od.getTime(), serie: treninky.reduce((a, t) => a + souhrn(t).serie, 0), treninku: treninky.length };
   });
 }

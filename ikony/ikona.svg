@@ -1,12 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" fill="#0b4fa8"/>
-  <rect x="78" y="241" width="356" height="30" rx="6" fill="#c3cad1"/>
-  <rect x="78" y="246" width="356" height="8" rx="4" fill="#f1f4f6"/>
-  <g id="p">
-    <rect x="150" y="136" width="56" height="240" rx="12" fill="#d0142c"/>
-    <path d="M150 286h56v78a12 12 0 0 1-12 12h-32a12 12 0 0 1-12-12z" fill="#a30f22"/>
-    <rect x="104" y="180" width="40" height="152" rx="10" fill="#ffd21f"/>
-    <path d="M104 274h40v48a10 10 0 0 1-10 10h-20a10 10 0 0 1-10-10z" fill="#d9ad00"/>
+  <rect width="512" height="512" fill="#000"/>
+  <g transform="translate(256 256) scale(4.1) translate(-50 -50)">
+    <path d="M50 4 89.800 27 73.400 36.500 50 23z" fill="#ff8a68"/>
+    <path d="M89.800 27v46L73.400 63.500v-27z" fill="#ff5f35"/>
+    <path d="M89.800 73 50 96V77l23.400-13.500z" fill="#b52f0c"/>
+    <path d="M50 96 10.200 73l16.400-9.500L50 77z" fill="#8a2206"/>
+    <path d="M10.200 73V27l16.400 9.500v27z" fill="#d93a11"/>
+    <path d="M10.200 27 50 4v19L26.600 36.500z" fill="#ffb49e"/>
+    <path d="M50 23 73.400 36.500v27L50 77 26.600 63.500v-27z" fill="#ff4a1c"/>
+    <path d="M31 50h38M38 40v20M62 40v20" stroke="#000" stroke-width="6.500" stroke-linecap="round"/>
   </g>
-  <use href="#p" transform="matrix(-1 0 0 1 512 0)"/>
 </svg>

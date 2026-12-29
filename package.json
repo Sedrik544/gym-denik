@@ -1,8 +1,8 @@
 {
   "name": "gym-denik",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Gym deník bez předplatného",
+  "description": "Trenér v telefonu bez předplatného",
   "type": "module",
   "scripts": {
     "test": "node --test",

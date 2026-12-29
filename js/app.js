@@ -1,323 +1,305 @@
-// Obrazovky a klikání.
+// Klikání a ukládání.
 //
 // Princip je pořád stejný:
 //   1. uživatel něco udělá  ->  2. změní se `stav`  ->  3. stav se uloží  ->  4. obrazovka se překreslí
 //
 // Tlačítka mají v HTML atribut data-akce="neco". Dole v objektu AKCE je pro každé „neco“ funkce.
+// Jak obrazovky vypadají, je v obrazovky.js. Jak se skládá plán, je v trener.js.
 
 import * as d from './data.js';
-import { PARTIE, VYBAVENI } from './cviky.js';
+import * as t from './trener.js';
+import * as r from './ranky.js';
+import * as o from './obrazovky.js';
+import { DEFINICE, postavaDoObrazku } from './kresleni.js';
+import { SVALY } from './cviky.js';
 
 const $ = (vyber) => document.querySelector(vyber);
 const main = $('#obrazovka');
 const okno = $('#okno');
+document.body.insertAdjacentHTML('beforeend', DEFINICE);
 
 /* ---------- kde aplikace běží ---------- */
 
 const veStrance = window.self !== window.top; // náhled uvnitř jiné stránky neumí stahovat soubory
 const jeIphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const zPlochy = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-let novaVerze = null; // stažená nová verze, která čeká na klepnutí
 
-/* ---------- úložiště ---------- */
+/* ---------- stav ---------- */
 
 let stav = d.prazdnyStav();
-let ukladani = true;
+let uklada = true;
 try {
   stav = d.nacti(localStorage);
 } catch {
-  ukladani = false; // třeba anonymní režim prohlížeče
+  uklada = false; // třeba anonymní režim prohlížeče
 }
+
+// Věci, které se neukládají: co je zrovna vidět a vybrané.
+const ui = {
+  strana: null, stranaRanku: 'predek', novaVerze: null,
+  ci: 0, si: 0, pauza: null, // cvik a série v tréninku, běžící pauza { do, delka }
+  nastaveni: null, bolest: null, bezInstalace: false,
+};
+let upravovany = null; // kopie starého tréninku, když ho opravuješ
+let den = t.denKlic();
+const bezici = () => upravovany ?? stav.rozdelany;
 
 function uloz() {
   try {
     d.uloz(localStorage, stav);
-    ukladani = true;
+    uklada = true;
   } catch {
-    ukladani = false;
+    uklada = false;
     hlaska('Data se nepodařilo uložit. Udělej si zálohu.');
   }
 }
 
-/* ---------- pomůcky pro text ---------- */
-
-// Text od uživatele musí před vložením do HTML projít touhle funkcí.
-const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (z) => `&#${z.charCodeAt(0)};`);
-const cz = (n) => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 });
-
-// tvar(3, 'série', 'série', 'sérií') -> "3 série"
-function tvar(n, jedna, dve, pet) {
-  return `${cz(n)} ${n === 1 ? jedna : n >= 2 && n <= 4 ? dve : pet}`;
-}
-const pocetSerii = (n) => tvar(n, 'série', 'série', 'sérií');
-
-function delka(minut) {
-  return minut < 60 ? `${minut} min` : `${Math.floor(minut / 60)} h ${minut % 60} min`;
-}
-function datum(ms, tvarData = { weekday: 'short', day: 'numeric', month: 'numeric' }) {
-  return new Date(ms).toLocaleDateString('cs-CZ', tvarData);
-}
-function serieText(s, cvik) {
-  const opak = s.opak ?? 0;
-  if (cvik.vybaveni === 'vlastní váha') return s.kg ? `+${cz(s.kg)} kg × ${opak}` : `${opak}×`;
-  return `${cz(s.kg ?? 0)} kg × ${opak}`;
-}
-function nazevTreninku(t) {
-  if (t.nazev) return t.nazev;
-  const partie = [...new Set(t.cviky.map((c) => d.najdiCvik(stav, c.cvikId).partie))].slice(0, 3);
-  return partie.length ? partie.join(', ') : 'Trénink';
+// Udělá změnu, kterou jde vrátit tlačítkem v hlášce.
+function sVracenim(zmena, text) {
+  const pred = structuredClone(stav);
+  const vysledek = zmena();
+  uloz();
+  kresli(true);
+  hlaska(text, () => { stav = pred; });
+  return vysledek;
 }
 
-const IKONA = {
-  krizek: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>',
-  fajfka: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 10 18 20 6"/></svg>',
-};
+/* ---------- okno a hláška ---------- */
 
-/* ---------- obrázek činky ---------- */
-
-// Šířka a výška kotouče na obrázku a jeho barva.
-const VZHLED = {
-  25: [15, 92, 'var(--k25)'], 20: [13, 92, 'var(--k20)'], 15: [11, 80, 'var(--k15)'], 10: [10, 66, 'var(--k10)'],
-  5: [8, 48, 'var(--k5)'], 2.5: [6, 36, 'var(--k-male)'], 1.25: [5, 28, 'var(--k-male)'],
-};
-
-// Nakreslí osu s kotouči. `strana` je seznam kotoučů od středu ven, třeba [20, 5].
-function cinka(strana, popis) {
-  const stred = 50;
-  let x = 0;
-  const kotouce = strana.map((k) => {
-    const [s, v, barva] = VZHLED[k];
-    const kus = `<g transform="translate(${x} ${stred - v / 2})">
-      <rect class="kotouc" width="${s}" height="${v}" rx="2.5" fill="${barva}"/>
-      <rect class="svetlo" x="1" y="1.5" width="2" height="${v - 3}" rx="1"/>
-      <rect class="stin" y="${v * 0.62}" width="${s}" height="${v * 0.38}" rx="2.5"/></g>`;
-    x += s + 1.5;
-    return kus;
-  }).join('');
-  const rukav = Math.max(74, x + 14); // konec osy, kam se kotouče nasazují
-  const grif = 96;                    // půlka střední části
-  const pulka = `<rect class="osa" x="0" y="46" width="${rukav}" height="8" rx="1.5"/>
-    <rect class="osa-svetlo" x="0" y="47" width="${rukav}" height="2"/>
-    <rect class="osa" x="-6" y="41" width="6" height="18" rx="1.5"/>${kotouce}`;
-  const sirka = 2 * (grif + rukav) + 8;
-  return `<svg class="cinka" viewBox="${-sirka / 2} 0 ${sirka} 100" role="img" aria-label="${esc(popis)}">
-    <rect class="osa" x="${-grif}" y="47.5" width="${2 * grif}" height="5"/>
-    <rect class="osa-svetlo" x="${-grif}" y="48" width="${2 * grif}" height="1.5"/>
-    <g transform="translate(${grif} 0)">${pulka}</g>
-    <g transform="translate(${-grif} 0) scale(-1 1)">${pulka}</g></svg>`;
+function otevri(nadpis, obsah, vysoke = false) {
+  const y = okno.open ? okno.scrollTop : 0;
+  const stejne = okno.open && $('#okno-nadpis')?.textContent === nadpis;
+  okno.innerHTML = `<div><div class="okno-hlava"><h2 id="okno-nadpis">${o.esc(nadpis)}</h2><button class="ikona" data-akce="zavrit" aria-label="Zavřít">${o.IKONA.krizek}</button></div>${obsah}</div>`;
+  okno.classList.toggle('vysoke', vysoke);
+  if (!okno.open) okno.showModal();
+  okno.scrollTop = stejne ? y : 0;
 }
 
-function kotouceHtml(cvik, kg) {
-  const strana = cvik.vybaveni === 'osa' ? d.kotouceNaStranu(kg) : null;
-  if (!strana?.length) return '';
-  const text = strana.map(cz).join(' + ');
-  return `${cinka(strana, `Činka ${cz(kg)} kg`)}<span>Na každou stranu ${text} kg (osa 20 kg)</span>`;
+let poPotvrzeni = null;
+function potvrd(nadpis, text, tlacitko, funkce) {
+  poPotvrzeni = funkce;
+  otevri(nadpis, `<p>${o.esc(text)}</p><div class="rada"><button class="tl" data-akce="zavrit">Zpět</button><button class="tl hlavni" data-akce="potvrdit">${o.esc(tlacitko)}</button></div>`);
 }
 
-/* ---------- obrazovka: Trénink ---------- */
-
-function kresliUvod() {
-  const [posledni] = d.serazene(stav);
-  const nej = d.nejtezsiSOsou(stav, posledni);
-  const strana = nej ? d.kotouceNaStranu(nej.kg) : null;
-  const dny = d.tyden(stav);
-  const pocet = stav.treninky.filter((t) => t.zacatek >= d.pondeli().getTime()).length;
-
-  return `<header class="hlavicka">
-      <h1>Gym deník</h1>
-      ${cinka(strana ?? [25, 20, 10, 5], strana ? `Činka ${cz(nej.kg)} kg` : 'Naložená činka')}
-      ${strana ? `<p class="nej"><span>Nejtěžší série minule</span><b>${esc(nej.cvik.nazev)} ${serieText(nej, nej.cvik)}</b></p>` : ''}
-      <button class="tl zlute" data-akce="zacit">Začít trénink</button>
-    </header>
-    <div class="obsah">
-      ${novaVerze ? `<div class="instalace"><h2>Je tu nová verze</h2><p>Tréninky ti zůstanou.</p>
-        <button class="tl" data-akce="aktualizovat">Aktualizovat</button></div>` : ''}
-      ${jeIphone && !zPlochy && !veStrance ? navodInstalace() : ''}
-      <section>
-        <h2>Tento týden: ${tvar(pocet, 'trénink', 'tréninky', 'tréninků')}</h2>
-        <ul class="tyden">${dny.map((x) => `<li class="${x.cvicil ? 'cvicil' : ''} ${x.dnes ? 'dnes' : ''}">
-          ${x.nazev}<b aria-label="${x.den}. ${x.cvicil ? 'odcvičeno' : 'bez tréninku'}">${x.den}</b></li>`).join('')}</ul>
-      </section>
-      ${posledni ? `<section>
-        <h2>Naposledy: ${esc(nazevTreninku(posledni))}</h2>
-        <p class="tlumene">${datum(posledni.zacatek)}, ${pocetSerii(d.souhrn(posledni).serie)}, ${delka(d.souhrn(posledni).minut)}</p>
-        <ul class="vypis">${posledni.cviky.map((c) => `<li><span>${esc(d.najdiCvik(stav, c.cvikId).nazev)}</span><b>${c.serie.length}×</b></li>`).join('')}</ul>
-        <button class="tl" data-akce="zopakovat" data-id="${posledni.id}">Zopakovat tenhle trénink</button>
-      </section>` : `<div class="prazdno"><h3>Jak na to</h3>
-        <p>Začni trénink, přidej cvik, napiš váhu a opakování a sérii odškrtni. Příště ti aplikace ukáže, kolik jsi zvedl minule.</p></div>`}
-      ${ukladani ? '' : '<p class="prazdno">Tenhle prohlížeč nedovolí ukládat data. Vypni anonymní režim, jinak se tréninky ztratí.</p>'}
-    </div>`;
+let casovacHlasky;
+let vratit = null;
+function hlaska(text, zpet = null) {
+  vratit = zpet;
+  $('#hlaska').innerHTML = `<span>${o.esc(text)}</span>${zpet ? '<button data-akce="vratit">Vrátit</button>' : ''}`;
+  $('#hlaska').classList.add('videt');
+  clearTimeout(casovacHlasky);
+  casovacHlasky = setTimeout(() => $('#hlaska').classList.remove('videt'), zpet ? 7000 : 3500);
 }
 
-// Aplikace na ploše má na iPhonu vlastní úložiště, oddělené od Safari.
-// Proto musí být instalace první krok, ještě před prvním zápisem.
-function navodInstalace() {
-  return `<div class="instalace"><h2>Nejdřív si mě přidej na plochu</h2>
-    <p>Tréninky zapsané tady v prohlížeči se do aplikace na ploše nepřenesou.</p>
-    <ol><li>Klepni na Sdílet (čtverec se šipkou nahoru). Když ho nevidíš, je pod třemi tečkami.</li>
-      <li>Vyber „Přidat na plochu“.</li>
-      <li>Potvrď „Přidat“ a otevírej Gym deník z plochy.</li></ol></div>`;
+/* ---------- trénink ---------- */
+
+let trenink = false; // jestli je vidět obrazovka tréninku
+
+function prvniNehotova(serie) {
+  const i = serie.findIndex((s) => !s.hotovo);
+  return i < 0 ? Math.max(0, serie.length - 1) : i;
+}
+function naCvik(ci) {
+  ui.ci = Math.max(0, Math.min(ci, bezici().cviky.length - 1));
+  ui.si = prvniNehotova(bezici().cviky[ui.ci]?.serie ?? []);
+}
+function naPrvniNehotovy() {
+  const i = bezici().cviky.findIndex((c) => c.serie.some((s) => !s.hotovo));
+  naCvik(i < 0 ? bezici().cviky.length - 1 : i);
 }
 
-/* ---------- editor tréninku (běžící i starý) ---------- */
-
-let upravovany = null; // kopie starého tréninku, když ho opravuješ
-const editor = () => upravovany ?? stav.rozdelany;
-
-function minuleProCvik(cvikId) {
-  const t = editor();
-  return d.historieCviku(stav, cvikId, t.zacatek)[0]?.serie ?? [];
+function spust(novy) {
+  const start = () => {
+    stav.rozdelany = novy;
+    upravovany = null;
+    ui.pauza = null;
+    trenink = true;
+    naPrvniNehotovy();
+    uloz();
+    okno.close();
+    nechSvitit();
+    kresli(true);
+  };
+  if (!stav.rozdelany) return start();
+  potvrd('Už ti běží trénink', 'Když začneš nový, ten rozdělaný se zahodí.', 'Začít nový', start);
 }
 
-// Váha, která se má ukázat na obrázku činky: první neodškrtnutá série, jinak poslední.
-function vahaNaOse(cvikTreninku) {
-  const { serie, cvikId } = cvikTreninku;
-  let i = serie.findIndex((s) => !s.hotovo);
-  if (i < 0) i = serie.length - 1;
-  return i < 0 ? null : serie[i].kg ?? d.napoveda(serie, minuleProCvik(cvikId), i).kg;
+function uzavri() {
+  const oprava = Boolean(upravovany);
+  const tr = { ...d.dokonci(bezici()), vaha: bezici().vaha ?? stav.profil?.vaha ?? null };
+  stav.treninky = [...stav.treninky.filter((x) => x.id !== tr.id), tr];
+  let zmena = null;
+  if (oprava) {
+    upravovany = null;
+  } else {
+    stav.rozdelany = null;
+    ui.pauza = null;
+    if (tr.planDen) zmena = t.dokonciDen(stav, tr.planDen, tr);
+  }
+  trenink = false;
+  uloz();
+  okno.close();
+  kresli(true);
+  if (oprava) hlaska('Oprava je uložená.');
+  else otevri('Dobrá práce', o.oknoPoTreninku(stav, tr, zmena, den), true);
 }
 
-function kresliEditor() {
-  const t = editor();
-  return `<div class="lista">
-      <div><input id="nazev-treninku" value="${esc(t.nazev)}" maxlength="60" placeholder="Název tréninku" aria-label="Název tréninku" autocomplete="off" enterkeyhint="done">
-        <span id="cas">${upravovany ? `Oprava: ${datum(t.zacatek)}` : delka(d.souhrn(t).minut)}</span></div>
-      <button class="tl zlute" data-akce="${upravovany ? 'ulozit-opravu' : 'dokoncit'}">${upravovany ? 'Uložit' : 'Dokončit'}</button>
-    </div>
-    <div class="obsah">
-      ${t.cviky.length ? '' : '<div class="prazdno"><h3>Zatím tu nic není</h3><p>Přidej první cvik.</p></div>'}
-      ${t.cviky.map(kresliCvik).join('')}
-      <div class="rada"><button class="tl hlavni" data-akce="vybrat-cvik">Přidat cvik</button></div>
-      <button class="tl nenapadne nebezpeci" data-akce="${upravovany ? 'zrusit-opravu' : 'zahodit'}">${upravovany ? 'Zrušit úpravy' : 'Zahodit trénink'}</button>
-    </div>`;
-}
-
-function kresliCvik(c, ci) {
+// Přečte čísla z obrazovky, doplní nabídnutá a sérii označí jako hotovou.
+function hotovaSerie() {
+  const tr = bezici();
+  const c = tr.cviky[ui.ci];
   const cvik = d.najdiCvik(stav, c.cvikId);
-  const minule = minuleProCvik(c.cvikId);
-  const vlastniVaha = cvik.vybaveni === 'vlastní váha';
-  return `<section class="cvik">
-    <div class="cvik-hlava"><div><h2>${esc(cvik.nazev)}</h2>
-      <p class="tlumene">${minule.length ? `Minule ${minule.map((s) => serieText(s, cvik)).join(', ')}` : 'Děláš poprvé'}</p></div>
-      <button class="ikona" data-akce="odebrat-cvik" data-c="${ci}" aria-label="Odebrat cvik ${esc(cvik.nazev)}">${IKONA.krizek}</button></div>
-    <div class="kotouce" id="kotouce-${ci}">${kotouceHtml(cvik, vahaNaOse(c))}</div>
-    <ol class="serie">
-      <li aria-hidden="true"><span></span><span class="popis">${vlastniVaha ? 'kg navíc' : 'kg'}</span><span class="popis">opakování</span><span class="popis">hotovo</span></li>
-      ${c.serie.map((s, si) => {
-        const n = d.napoveda(c.serie, minule, si);
-        const pole = (co, popis, rezim) => `<input id="${co}-${ci}-${si}" data-pole="${co}" data-c="${ci}" data-s="${si}"
-          inputmode="${rezim}" autocomplete="off" enterkeyhint="done" maxlength="7" aria-label="${popis}, série ${si + 1}"
-          value="${s[co] === null ? '' : cz(s[co]).replace(/\s/g, '')}" placeholder="${n[co] === null ? (co === 'kg' && vlastniVaha ? '0' : '–') : cz(n[co]).replace(/\s/g, '')}">`;
-        return `<li class="${s.hotovo ? 'hotovo' : ''}"><span class="poradi">${si + 1}</span>
-          ${pole('kg', vlastniVaha ? 'Kilogramy navíc' : 'Kilogramy', 'decimal')}${pole('opak', 'Opakování', 'numeric')}
-          <button class="odskrt" data-akce="odskrtnout" data-c="${ci}" data-s="${si}" aria-pressed="${s.hotovo}" aria-label="Série ${si + 1} hotová">${IKONA.fajfka}</button></li>`;
-      }).join('')}
-    </ol>
-    <div class="rada"><button class="tl" data-akce="pridat-serii" data-c="${ci}">Přidat sérii</button>
-      ${c.serie.length > 1 ? `<button class="tl nenapadne" data-akce="odebrat-serii" data-c="${ci}">Odebrat poslední</button>` : ''}</div>
-  </section>`;
-}
-
-/* ---------- obrazovka: Historie ---------- */
-
-function kresliHistorii() {
-  const treninky = d.serazene(stav);
-  const mesice = new Map();
-  for (const t of treninky) {
-    const m = datum(t.zacatek, { month: 'long', year: 'numeric' });
-    mesice.set(m, [...(mesice.get(m) ?? []), t]);
+  const h = o.nabidka(stav, tr, ui.ci, ui.si);
+  if (h.kg === null && cvik.vybaveni === 'vlastní váha') h.kg = 0;
+  const chybi = h.kg === null ? 'kg' : !h.opak ? 'opak' : null;
+  if (chybi) {
+    $(`#h-${chybi}`).classList.add('chyba');
+    $(`#v-${chybi}`).focus();
+    return hlaska(chybi === 'kg' ? 'Doplň váhu.' : 'Doplň opakování.');
   }
-  return `<header class="hlavicka"><h1>Historie</h1>
-      <p>${treninky.length ? `Celkem ${tvar(treninky.length, 'trénink', 'tréninky', 'tréninků')}` : 'Odcvičené tréninky najdeš tady.'}</p></header>
-    <div class="obsah">
-      ${treninky.length ? '' : '<div class="prazdno"><h3>Zatím žádný trénink</h3><p>Až dokončíš první, objeví se tu i s vahami.</p></div>'}
-      ${[...mesice].map(([mesic, seznam]) => `<section><h2>${mesic}</h2><ul class="seznam">${seznam.map((t) => {
-        const s = d.souhrn(t);
-        return `<li><button class="radek" data-akce="detail" data-id="${t.id}">
-          <span class="nahore"><b>${esc(nazevTreninku(t))}</b><span>${datum(t.zacatek)}</span></span>
-          <span>${pocetSerii(s.serie)}, ${cz(Math.round(s.objem))} kg celkem, ${delka(s.minut)}</span></button></li>`;
-      }).join('')}</ul></section>`).join('')}
-    </div>`;
-}
-
-function oknoDetail(t) {
-  const s = d.souhrn(t);
-  otevri(nazevTreninku(t), `
-    <p class="tlumene">${datum(t.zacatek, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
-    <dl class="cisla"><div><dt>Série</dt><dd>${s.serie}</dd></div><div><dt>Zvednuto</dt><dd>${cz(Math.round(s.objem))} kg</dd></div><div><dt>Čas</dt><dd>${delka(s.minut)}</dd></div></dl>
-    ${t.cviky.map((c) => {
-      const cvik = d.najdiCvik(stav, c.cvikId);
-      return `<section><h3>${esc(cvik.nazev)}</h3><ol class="vypis">${c.serie.map((x, i) => `<li><span class="tlumene">${i + 1}. série</span><b>${serieText(x, cvik)}</b></li>`).join('')}</ol></section>`;
-    }).join('')}
-    <div class="rada"><button class="tl hlavni" data-akce="zopakovat" data-id="${t.id}">Zopakovat</button>
-      <button class="tl" data-akce="opravit" data-id="${t.id}">Opravit</button>
-      <button class="tl nebezpeci" data-akce="smazat-trenink" data-id="${t.id}">Smazat</button></div>`);
-}
-
-/* ---------- obrazovka: Cviky ---------- */
-
-function seznamCviku(dotaz, akce) {
-  const nalezene = d.hledejCviky(stav, dotaz);
-  if (!nalezene.length) {
-    return `<div class="prazdno"><h3>Nic jsme nenašli</h3><p>Můžeš si přidat vlastní cvik.</p>
-      <button class="tl" data-akce="novy-cvik" data-nazev="${esc(dotaz.trim())}" data-pak="${akce}">Přidat ${dotaz.trim() ? `„${esc(dotaz.trim())}“` : 'cvik'}</button></div>`;
+  Object.assign(c.serie[ui.si], h, { hotovo: true });
+  if (upravovany) {
+    naCvik(ui.ci);
+    return kresli();
   }
-  return PARTIE.map((p) => [p, nalezene.filter((c) => c.partie === p)]).filter(([, s]) => s.length)
-    .map(([p, s]) => `<section><h2>${p}</h2><ul class="seznam">${s.map((c) => `<li><button class="radek" data-akce="${akce}" data-id="${c.id}">
-      <b>${esc(c.nazev)}</b><span>${c.vybaveni}${c.vlastni ? ', vlastní cvik' : ''}</span></button></li>`).join('')}</ul></section>`).join('');
+  const vse = tr.cviky.every((x) => x.serie.every((s) => s.hotovo));
+  if (!vse) {
+    posunDal();
+    spustPauzu(stav.profil?.pauza ?? 90);
+  }
+  uloz();
+  kresli(true);
+  if (vse) hlaska('Všechno hotové. Můžeš dokončit trénink.');
 }
 
-function kresliCviky() {
-  return `<header class="hlavicka"><h1>Cviky</h1>
-      <input class="hledat" id="hledat-cviky" data-hledat="cvik-detail" type="search" placeholder="Hledat cvik, partii nebo vybavení" aria-label="Hledat cvik" autocomplete="off"></header>
-    <div class="obsah"><button class="tl" data-akce="novy-cvik" data-pak="cvik-detail">Přidat vlastní cvik</button>
-      <div class="obsah" style="padding:0" id="nalezene-cvik-detail">${seznamCviku('', 'cvik-detail')}</div></div>`;
+function posunDal() {
+  const { cviky } = bezici();
+  if (cviky[ui.ci].serie.some((s) => !s.hotovo)) return naCvik(ui.ci);
+  for (let i = 1; i <= cviky.length; i++) {
+    const ci = (ui.ci + i) % cviky.length;
+    if (cviky[ci].serie.some((s) => !s.hotovo)) return naCvik(ci);
+  }
+  naCvik(ui.ci);
 }
 
-function oknoVyberCviku() {
-  otevri('Přidat cvik', `
-    <input class="hledat" id="hledat-vyber" data-hledat="pouzit-cvik" type="search" placeholder="Hledat cvik, partii nebo vybavení" aria-label="Hledat cvik" autocomplete="off">
-    <div class="obsah" style="padding:0" id="nalezene-pouzit-cvik">${seznamCviku('', 'pouzit-cvik')}</div>`, true);
+/* ---------- pauza, zvuk a displej ---------- */
+
+const KLIC_PAUZY = d.KLIC + '-pauza';
+function ulozPauzu() {
+  try {
+    if (ui.pauza) localStorage.setItem(KLIC_PAUZY, JSON.stringify(ui.pauza)); else localStorage.removeItem(KLIC_PAUZY);
+  } catch { /* bez uložení pauza jen nepřežije znovuotevření */ }
+}
+function spustPauzu(sekund) {
+  ui.pauza = { do: Date.now() + sekund * 1000, delka: sekund };
+  ulozPauzu();
+  pripravZvuk();
 }
 
-function oknoNovyCvik(nazev, pak) {
-  const volby = (seznam) => seznam.map((x) => `<option>${x}</option>`).join('');
-  otevri('Vlastní cvik', `<form id="form-cvik" data-pak="${pak}" class="obsah" style="padding:0;gap:16px">
-    <label class="pole">Název<input id="cvik-nazev" required maxlength="60" value="${esc(nazev)}" autocomplete="off"></label>
-    <label class="pole">Partie<select id="cvik-partie">${volby(PARTIE)}</select></label>
-    <label class="pole">Vybavení<select id="cvik-vybaveni">${volby(VYBAVENI)}</select></label>
-    <button class="tl hlavni">Uložit cvik</button></form>`);
+let zvuk = null;
+function pripravZvuk() { // iPhone pustí zvuk jen tehdy, když vznikl po klepnutí
+  try {
+    zvuk ??= new (window.AudioContext ?? window.webkitAudioContext)();
+    zvuk.resume?.();
+  } catch { zvuk = null; }
+}
+function pipni() {
+  if (!zvuk) return;
+  [0, 0.18, 0.36].forEach((za, i) => {
+    const [ton, hlas] = [zvuk.createOscillator(), zvuk.createGain()];
+    ton.frequency.value = i === 2 ? 1320 : 880;
+    hlas.gain.setValueAtTime(0.25, zvuk.currentTime + za);
+    hlas.gain.exponentialRampToValueAtTime(0.001, zvuk.currentTime + za + 0.15);
+    ton.connect(hlas).connect(zvuk.destination);
+    ton.start(zvuk.currentTime + za);
+    ton.stop(zvuk.currentTime + za + 0.16);
+  });
 }
 
-function oknoCvik(id) {
-  const cvik = d.najdiCvik(stav, id);
-  const historie = d.historieCviku(stav, id).slice(0, 10);
-  const vlastni = stav.vlastniCviky.some((c) => c.id === id);
-  otevri(cvik.nazev, `<p class="tlumene">${cvik.partie}, ${cvik.vybaveni}</p>
-    ${historie.length ? `<ul class="seznam">${historie.map((h) => `<li class="radek" style="padding:10px 0"><b>${datum(h.trenink.zacatek, { day: 'numeric', month: 'long', year: 'numeric' })}</b>
-      <br><span>${h.serie.map((s) => serieText(s, cvik)).join(', ')}</span></li>`).join('')}</ul>`
-      : '<div class="prazdno"><p>Tenhle cvik jsi ještě nezapsal.</p></div>'}
-    ${vlastni ? `<button class="tl nebezpeci" data-akce="skryt-cvik" data-id="${id}">Smazat z nabídky</button>` : ''}`);
+let zamek = null;
+async function nechSvitit() {
+  if (!trenink || upravovany || document.hidden || zamek) return;
+  try {
+    zamek = await navigator.wakeLock.request('screen');
+    zamek.addEventListener('release', () => { zamek = null; });
+  } catch { zamek = null; }
 }
 
-/* ---------- obrazovka: Data ---------- */
+setInterval(() => {
+  if (!trenink || upravovany || !stav.rozdelany) return;
+  const cas = $('#cas');
+  if (cas && !ui.pauza) cas.textContent = `${d.souhrn(stav.rozdelany).minut} min`;
+  if (!ui.pauza) return;
+  const zbyva = ui.pauza.do - Date.now();
+  if (zbyva <= 0) {
+    const vcas = zbyva > -3000;
+    ui.pauza = null;
+    ulozPauzu();
+    if (vcas) pipni();
+    kresli(true);
+    if (vcas) main.firstElementChild?.classList.add('konec-pauzy');
+    return;
+  }
+  if ($('#pauza-cas')) $('#pauza-cas').textContent = o.minuty(Math.ceil(zbyva / 1000));
+  $('#pauza-kruh')?.setAttribute('stroke-dashoffset', String(1 - Math.min(1, zbyva / 1000 / ui.pauza.delka)));
+}, 250);
 
-function kresliData() {
-  return `<header class="hlavicka"><h1>Data</h1><p>Všechno je uložené jen v tomhle telefonu.</p></header>
-    <div class="obsah">
-      <section><h2>Záloha</h2>
-        <p>Když smažeš aplikaci nebo ztratíš telefon, tréninky zmizí s ním. Občas si proto ulož zálohu, třeba do Souborů na iCloudu.</p>
-        <div class="rada">${veStrance ? '' : '<button class="tl hlavni" data-akce="zaloha-soubor">Uložit zálohu</button>'}
-          <button class="tl" data-akce="zaloha-kopie">Zkopírovat zálohu</button></div></section>
-      <section><h2>Obnovení</h2>
-        <p>Vyber soubor se zálohou, nebo sem vlož zkopírovaný text. Záloha nahradí tréninky, které tu máš teď.</p>
-        <label class="pole">Soubor se zálohou<input type="file" id="soubor" accept=".json,application/json,text/plain"></label>
-        <form id="form-obnova" class="obsah" style="padding:0;gap:10px"><label class="pole">Text zálohy<input id="text-zalohy" autocomplete="off"></label>
-          <button class="tl">Obnovit z textu</button></form></section>
-      <section><h2>Smazání</h2>
-        <button class="tl nebezpeci" data-akce="smazat-vse">Smazat všechna data</button></section>
-    </div>`;
+/* ---------- kartička pro kamarády ---------- */
+
+async function kresliKarticku() {
+  const ranky = r.rankySvalu(stav);
+  const celkem = r.celkovyRank(ranky);
+  await document.fonts.ready;
+  const platno = document.createElement('canvas');
+  platno.width = 1080;
+  platno.height = 1920;
+  const c = platno.getContext('2d');
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, 1080, 1920);
+  const zar = c.createRadialGradient(540, 760, 0, 540, 760, 620);
+  zar.addColorStop(0, `${celkem?.barva ?? '#555555'}55`);
+  zar.addColorStop(1, '#00000000');
+  c.fillStyle = zar;
+  c.fillRect(0, 0, 1080, 1920);
+  const barvy = o.barvyRanku(ranky);
+  for (const [strana, x] of [['predek', 60], ['zada', 560]]) {
+    const obrazek = new Image();
+    obrazek.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(postavaDoObrazku(strana, barvy))}`;
+    await obrazek.decode();
+    c.drawImage(obrazek, x, 330, 460, 1043);
+  }
+  const pis = (text, x, y, velikost, barva, zarovnani = 'left', max = 940) => {
+    c.font = `800 ${velikost}px Archivo, system-ui, sans-serif`;
+    c.fillStyle = barva;
+    c.textAlign = zarovnani;
+    c.fillText(text, x, y, max);
+  };
+  pis(stav.profil.jmeno || 'Můj rank', 70, 150, 54, '#9aa1aa');
+  pis(r.jmenoRanku(celkem), 66, 270, 128, celkem?.barva ?? '#f5f6f7');
+  Object.entries(ranky).forEach(([sval, x], i) => {
+    const [sx, sy] = [70 + (i % 2) * 500, 1460 + Math.floor(i / 2) * 68];
+    pis(SVALY[sval], sx, sy, 36, '#f5f6f7', 'left', 220);
+    pis(r.jmenoRanku(x.rank), sx + 440, sy, 36, x.rank?.barva ?? '#5a6068', 'right', 210);
+  });
+  pis('Gym deník', 1010, 1880, 34, '#5a6068', 'right');
+  return new Promise((ok) => platno.toBlob(ok, 'image/png'));
 }
+
+async function posliSoubor(soubor) {
+  if (navigator.canShare?.({ files: [soubor] })) {
+    try { return await navigator.share({ files: [soubor] }); } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(soubor);
+  a.download = soubor.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/* ---------- co dělají tlačítka ---------- */
+
+const CISELNE = new Set(['uroven']);
+const ukazBolest = () => otevri('Co tě bolí?', o.oknoBolest(ui.bolest), true);
 
 function obnovit(text) {
   let nova;
@@ -326,247 +308,211 @@ function obnovit(text) {
   } catch (e) {
     return hlaska(e instanceof SyntaxError ? 'Tohle není záloha Gym deníku.' : e.message);
   }
-  potvrd('Obnovit zálohu?', `V záloze: ${tvar(nova.treninky.length, 'trénink', 'tréninky', 'tréninků')}. V telefonu teď: ${stav.treninky.length}. Záloha je nahradí.`, 'Obnovit', () => {
-    const puvodni = stav;
-    stav = nova;
-    upravovany = null;
-    uloz();
+  potvrd('Obnovit zálohu?', `V záloze: ${o.tvar(nova.treninky.length, 'trénink', 'tréninky', 'tréninků')}. V telefonu teď: ${stav.treninky.length}. Záloha je nahradí.`, 'Obnovit', () => {
+    sVracenim(() => { stav = nova; ui.nastaveni = null; t.srovnej(stav, den); }, 'Záloha je obnovená.');
     location.hash = '#historie';
-    kresli();
-    hlaska('Záloha je obnovená.', () => { stav = puvodni; });
   });
 }
 
-/* ---------- okno a hláška ---------- */
-
-function otevri(nadpis, obsah, vysoke = false) {
-  okno.innerHTML = `<div><div class="okno-hlava"><h2 id="okno-nadpis">${esc(nadpis)}</h2>
-    <button class="ikona" data-akce="zavrit" aria-label="Zavřít">${IKONA.krizek}</button></div>${obsah}</div>`;
-  okno.classList.toggle('vysoke', vysoke);
-  if (!okno.open) okno.showModal();
-  okno.scrollTop = 0;
-}
-
-let poPotvrzeni = null;
-function potvrd(nadpis, text, tlacitko, funkce) {
-  poPotvrzeni = funkce;
-  otevri(nadpis, `<p>${esc(text)}</p><div class="rada"><button class="tl" data-akce="zavrit">Zpět</button>
-    <button class="tl hlavni" data-akce="potvrdit">${esc(tlacitko)}</button></div>`);
-}
-
-let casovacHlasky;
-let vratit = null;
-function hlaska(text, zpet = null) {
-  vratit = zpet;
-  $('#hlaska').innerHTML = `<span>${esc(text)}</span>${zpet ? '<button data-akce="vratit">Vrátit</button>' : ''}`;
-  $('#hlaska').classList.add('videt');
-  clearTimeout(casovacHlasky);
-  casovacHlasky = setTimeout(() => $('#hlaska').classList.remove('videt'), zpet ? 7000 : 3500);
-}
-
-/* ---------- co dělají tlačítka ---------- */
-
-const zmena = () => { if (!upravovany) uloz(); kresli(); };
-
-function zacniTrenink(trenink) {
-  const spust = () => {
-    stav.rozdelany = trenink;
-    upravovany = null;
-    uloz();
-    okno.close();
-    location.hash = '#trenink';
-    kresli(true);
-  };
-  if (!stav.rozdelany) return spust();
-  potvrd('Už ti běží trénink', 'Když začneš nový, ten rozdělaný se zahodí.', 'Začít nový', spust);
-}
-
-function uzavri() {
-  const t = d.dokonci(editor());
-  const oprava = Boolean(upravovany);
-  stav.treninky = [...stav.treninky.filter((x) => x.id !== t.id), t];
-  if (oprava) upravovany = null; else stav.rozdelany = null;
-  uloz();
-  okno.close();
-  location.hash = oprava ? '#historie' : '#trenink';
-  kresli(true);
-  if (oprava) hlaska('Oprava je uložená.'); else oknoDetail(t);
-}
-
-function zkusUzavrit() {
-  const serie = editor().cviky.flatMap((c) => c.serie);
-  const hotove = serie.filter((s) => s.hotovo).length;
-  const zbyva = serie.filter((s) => !s.hotovo && (s.kg !== null || s.opak !== null)).length;
-  if (!hotove) return hlaska('Nejdřív odškrtni aspoň jednu sérii.');
-  if (!zbyva) return uzavri();
-  potvrd('Něco není odškrtnuté', `${pocetSerii(zbyva)} máš vyplněné, ale neodškrtnuté. Do historie se neuloží.`, 'Uložit bez nich', uzavri);
-}
-
 const AKCE = {
-  zacit: () => zacniTrenink(d.novyTrenink()),
-  zopakovat: ({ id }) => zacniTrenink(d.zopakuj(stav.treninky.find((t) => t.id === id))),
-  dokoncit: zkusUzavrit,
-  'ulozit-opravu': zkusUzavrit,
-  zahodit: () => potvrd('Zahodit trénink?', 'Série z tohohle tréninku se neuloží.', 'Zahodit', () => {
-    const puvodni = stav.rozdelany;
-    stav.rozdelany = null;
-    uloz();
+  /* první spuštění a nastavení */
+  'bez-instalace': () => { ui.bezInstalace = true; kresli(true); },
+  nastaveni: () => { ui.nastaveni = { krok: 1, data: { ...stav.profil } }; kresli(true); },
+  den: ({ den: x }) => {
+    const { data } = ui.nastaveni;
+    const i = Number(x);
+    if (!data.dny.includes(i) && data.dny.length >= 6) return hlaska('Jeden den nech na odpočinek.');
+    data.dny = data.dny.includes(i) ? data.dny.filter((y) => y !== i) : [...data.dny, i].sort();
+    kresli();
+  },
+  volba: ({ co, h }) => { ui.nastaveni.data[co] = CISELNE.has(co) ? Number(h) : h; kresli(); },
+  krok: ({ o: kam }) => {
+    const n = ui.nastaveni;
+    if (Number(kam) > 0 && n.krok === o.KROKY.length - 1) {
+      const profil = d.opravProfil(n.data);
+      if (!profil) { $('#n-vaha').focus(); return hlaska('Napiš svou váhu v kilogramech.'); }
+      const nova = profil.vaha !== stav.profil?.vaha;
+      stav.profil = profil;
+      if (nova) stav.vahy.push({ kdy: Date.now(), kg: profil.vaha });
+      t.srovnej(stav, den);
+      t.prestav(stav, den);
+      ui.nastaveni = null;
+      uloz();
+      location.hash = '#trenink';
+      return kresli(true);
+    }
+    n.krok += Number(kam);
+    if (n.krok < 1 && stav.profil) ui.nastaveni = null;
     kresli(true);
-    hlaska('Trénink je zahozený.', () => { stav.rozdelany = puvodni; });
-  }),
-  'zrusit-opravu': () => { upravovany = null; location.hash = '#historie'; kresli(true); },
+  },
+  'delka-pauzy': ({ s }) => { stav.profil.pauza = Number(s); uloz(); kresli(); },
 
-  'vybrat-cvik': oknoVyberCviku,
+  /* dnešek a plán */
+  zacit: () => spust(d.treninkZPlanu(stav, den)),
+  'vlastni-trenink': () => spust(d.novyTrenink()),
+  pokracovat: () => { trenink = true; naPrvniNehotovy(); nechSvitit(); kresli(true); },
+  otocit: ({ strana }) => { ui.strana = strana; kresli(); },
+  nemuzu: ({ den: x }) => { okno.close(); sVracenim(() => t.vynechejDen(stav, x ?? den), 'Plán je přeskládaný.'); },
+  'cvicit-dnes': () => sVracenim(() => t.cvicitDnes(stav, den), 'Další trénink máš už dnes.'),
+  'den-detail': ({ den: x }) => otevri(...o.oknoDne(stav, x, den), true),
+  'skryt-zmenu': () => { for (const z of stav.plan.zmeny) z.skryta = true; uloz(); kresli(); },
+  bolest: () => { ui.bolest = { mista: new Set(), dnu: 1 }; ukazBolest(); },
+  'boli-misto': ({ sval }) => { if (!ui.bolest.mista.delete(sval)) ui.bolest.mista.add(sval); ukazBolest(); },
+  'boli-dnu': ({ dnu }) => { ui.bolest.dnu = Number(dnu); ukazBolest(); },
+  'boli-uloz': () => { okno.close(); ui.strana = null; sVracenim(() => t.nahlasBolest(stav, ui.bolest.mista, ui.bolest.dnu, den), 'Plán je upravený.'); },
+  neboli: () => sVracenim(() => t.uzNeboli(stav, den), 'Super, zase počítám se vším.'),
+
+  /* trénink */
+  odejit: () => { trenink = false; kresli(true); },
+  'na-cvik': ({ c }) => { ui.pauza = null; ulozPauzu(); naCvik(Number(c)); kresli(true); },
+  'na-serii': ({ s }) => { ui.si = Number(s); kresli(); },
+  'serie-hotova': hotovaSerie,
+  'vratit-serii': () => { bezici().cviky[ui.ci].serie[ui.si].hotovo = false; if (!upravovany) uloz(); kresli(); },
+  dalsi: () => { posunDal(); kresli(true); },
+  'pridat-serii': () => { const { serie } = bezici().cviky[ui.ci]; serie.push(d.prazdnaSerie()); ui.si = prvniNehotova(serie); if (!upravovany) uloz(); kresli(); },
+  'krok-vahy': ({ co, o: smer }) => {
+    const tr = bezici();
+    const cvik = d.najdiCvik(stav, tr.cviky[ui.ci].cvikId);
+    const h = o.nabidka(stav, tr, ui.ci, ui.si);
+    const krok = co === 'opak' ? 1 : cvik.vybaveni === 'jednoručky' ? 1 : 2.5;
+    const zaklad = h[co] ?? (co === 'opak' ? 7 : cvik.vybaveni === 'osa' ? 17.5 : 0);
+    zapis(co, Math.min(1000, Math.max(co === 'opak' ? 1 : 0, zaklad + Number(smer) * krok)), true);
+  },
+  'pauza-o': ({ s }) => { ui.pauza.do += Number(s) * 1000; ui.pauza.delka = Math.max(ui.pauza.delka, (ui.pauza.do - Date.now()) / 1000); ulozPauzu(); },
+  'pauza-konec': () => { ui.pauza = null; ulozPauzu(); kresli(true); },
+  vymenit: () => otevri('Vyměnit cvik', o.oknoVymeny(stav, bezici(), ui.ci), true),
+  'vymenit-za': ({ id }) => {
+    const c = bezici().cviky[ui.ci];
+    // `misto` říká, který cvik z plánu to nahradilo, aby se nebral jako přeskočený.
+    bezici().cviky[ui.ci] = { cvikId: id, misto: c.misto ?? c.cvikId, serie: c.serie.map(d.prazdnaSerie) };
+    naCvik(ui.ci);
+    okno.close();
+    if (!upravovany) uloz();
+    kresli(true);
+  },
+  preskocit: () => {
+    const tr = bezici();
+    const c = tr.cviky[ui.ci];
+    if (!upravovany && c.serie.some((s) => s.hotovo)) { // hotové série zůstanou, zahodí se jen zbytek
+      c.serie = c.serie.filter((s) => s.hotovo);
+      posunDal();
+      uloz();
+      return kresli(true);
+    }
+    if (tr.cviky.length === 1) return hlaska(upravovany ? 'Poslední cvik odebrat nejde. Smaž celý trénink v deníku.' : 'To je poslední cvik.');
+    const plan = structuredClone(stav.plan);
+    const kde = ui.ci;
+    tr.cviky.splice(kde, 1);
+    const zmena = !upravovany && tr.planDen ? t.preskocCvik(stav, tr.planDen, c.misto ?? c.cvikId) : null;
+    naPrvniNehotovy();
+    if (!upravovany) uloz();
+    kresli(true);
+    hlaska(zmena ? o.kamPresunuto(stav, zmena, den) : 'Cvik je pryč.', () => { stav.plan = plan; tr.cviky.splice(kde, 0, c); naCvik(kde); });
+  },
+  'vybrat-cvik': () => otevri('Přidat cvik', o.oknoVyberCviku(stav), true),
   'pouzit-cvik': ({ id }) => {
-    const minule = d.historieCviku(stav, id, editor().zacatek)[0]?.serie.length ?? 3;
-    editor().cviky.push({ cvikId: id, serie: Array.from({ length: Math.min(minule, 10) }, d.prazdnaSerie) });
+    const tr = bezici();
+    const uz = tr.cviky.findIndex((c) => c.cvikId === id);
+    if (uz < 0) tr.cviky.push({ cvikId: id, serie: Array.from({ length: 3 }, d.prazdnaSerie) });
+    ui.pauza = null;
+    naCvik(uz < 0 ? tr.cviky.length - 1 : uz);
     okno.close();
-    zmena();
-    main.querySelector('.cvik:last-of-type')?.scrollIntoView({ block: 'center' });
-  },
-  'odebrat-cvik': ({ c }) => {
-    const t = editor();
-    const [pryc] = t.cviky.splice(c, 1);
-    zmena();
-    hlaska('Cvik je odebraný.', () => t.cviky.splice(c, 0, pryc));
-  },
-  'pridat-serii': ({ c }) => { editor().cviky[c].serie.push(d.prazdnaSerie()); zmena(); },
-  'odebrat-serii': ({ c }) => {
-    const { serie } = editor().cviky[c];
-    const pryc = serie.pop();
-    zmena();
-    if (pryc.hotovo || pryc.kg !== null || pryc.opak !== null) hlaska('Série je odebraná.', () => serie.push(pryc));
-  },
-  odskrtnout: ({ c, s }) => {
-    const cvik = editor().cviky[c];
-    const serie = cvik.serie[s];
-    if (serie.hotovo) { serie.hotovo = false; return zmena(); }
-    // Prázdné políčko = platí šedé číslo z nápovědy.
-    const n = d.napoveda(cvik.serie, minuleProCvik(cvik.cvikId), Number(s));
-    const kg = serie.kg ?? n.kg ?? (d.najdiCvik(stav, cvik.cvikId).vybaveni === 'vlastní váha' ? 0 : null);
-    const opak = serie.opak ?? n.opak;
-    const chybi = kg === null ? 'kg' : !opak ? 'opak' : null;
-    if (chybi) {
-      const pole = $(`#${chybi}-${c}-${s}`);
-      pole.classList.add('chyba');
-      pole.focus();
-      return hlaska(chybi === 'kg' ? 'Doplň váhu.' : 'Doplň počet opakování.');
-    }
-    Object.assign(serie, { kg, opak, hotovo: true });
-    zmena();
-  },
-
-  detail: ({ id }) => oknoDetail(stav.treninky.find((t) => t.id === id)),
-  opravit: ({ id }) => {
-    upravovany = structuredClone(stav.treninky.find((t) => t.id === id));
-    okno.close();
+    if (!upravovany) uloz();
     kresli(true);
   },
-  'smazat-trenink': ({ id }) => {
-    const pryc = stav.treninky.find((t) => t.id === id);
-    stav.treninky = stav.treninky.filter((t) => t.id !== id);
-    uloz();
-    okno.close();
-    kresli();
-    hlaska('Trénink je smazaný.', () => stav.treninky.push(pryc));
+  dokoncit: () => {
+    const zbyva = bezici().cviky.flatMap((c) => c.serie).filter((s) => !s.hotovo).length;
+    if (!zbyva || upravovany) return uzavri();
+    potvrd('Dokončit teď?', `Zbývá ${o.tvar(zbyva, 'série', 'série', 'sérií')}. ${bezici().planDen ? 'Cviky bez jediné série přesunu na další dny.' : 'Do deníku se uloží jen hotové.'}`, 'Dokončit', uzavri);
   },
-
-  'cvik-detail': ({ id }) => oknoCvik(id),
-  'novy-cvik': ({ nazev, pak }) => oknoNovyCvik(nazev ?? '', pak),
-  'skryt-cvik': ({ id }) => {
-    const cvik = stav.vlastniCviky.find((c) => c.id === id);
-    cvik.skryty = true;
-    uloz();
-    okno.close();
-    kresli();
-    hlaska('Cvik už se nebude nabízet.', () => { cvik.skryty = false; });
-  },
-
-  'zaloha-soubor': async () => {
-    const nyni = new Date();
-    const den = [nyni.getFullYear(), nyni.getMonth() + 1, nyni.getDate()].map((x) => String(x).padStart(2, '0')).join('-');
-    const soubor = new File([JSON.stringify(stav)], `gym-denik-${den}.json`, { type: 'application/json' });
-    if (navigator.canShare?.({ files: [soubor] })) {
-      try { await navigator.share({ files: [soubor] }); return; } catch (e) { if (e.name === 'AbortError') return; }
-    }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(soubor);
-    a.download = soubor.name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  },
-  'zaloha-kopie': async () => {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(stav));
-      hlaska('Záloha je zkopírovaná. Vlož ji třeba do Poznámek.');
-    } catch {
-      hlaska('Kopírování se nepovedlo.');
-    }
-  },
-  'smazat-vse': () => potvrd('Smazat všechna data?', `Zmizí ${tvar(stav.treninky.length, 'trénink', 'tréninky', 'tréninků')} i vlastní cviky.`, 'Smazat všechno', () => {
-    const puvodni = stav;
-    stav = d.prazdnyStav();
-    upravovany = null;
-    uloz();
-    kresli();
-    hlaska('Data jsou smazaná.', () => { stav = puvodni; });
+  zahodit: () => potvrd('Zahodit trénink?', 'Série z tohohle tréninku se neuloží.', 'Zahodit', () => {
+    ui.pauza = null;
+    ulozPauzu();
+    sVracenim(() => { stav.rozdelany = null; }, 'Trénink je zahozený.');
   }),
 
-  aktualizovat: () => novaVerze?.postMessage('aktualizovat'),
+  /* ranky */
+  'strana-ranku': ({ strana }) => { ui.stranaRanku = strana; kresli(); },
+  'rank-detail': ({ sval }) => otevri(SVALY[sval], o.oknoRanku(stav, sval), true),
+  sdilet: async () => {
+    try { await posliSoubor(new File([await kresliKarticku()], 'muj-rank.png', { type: 'image/png' })); } catch { hlaska('Kartičku se nepovedlo vytvořit.'); }
+  },
+
+  /* deník a cviky */
+  detail: ({ id }) => { const tr = stav.treninky.find((x) => x.id === id); otevri(o.nazevTreninku(stav, tr), o.oknoDetail(stav, tr), true); },
+  zopakovat: ({ id }) => spust(d.zopakuj(stav.treninky.find((x) => x.id === id))),
+  opravit: ({ id }) => { upravovany = structuredClone(stav.treninky.find((x) => x.id === id)); trenink = true; ui.ci = 0; ui.si = 0; okno.close(); kresli(true); },
+  'zrusit-opravu': () => { upravovany = null; trenink = false; kresli(true); },
+  'smazat-trenink': ({ id }) => { okno.close(); sVracenim(() => { stav.treninky = stav.treninky.filter((x) => x.id !== id); }, 'Trénink je smazaný.'); },
+  'cvik-detail': ({ id }) => otevri(d.najdiCvik(stav, id).nazev, o.oknoCvik(stav, id), true),
+  'novy-cvik': ({ nazev, pak }) => otevri('Vlastní cvik', o.oknoNovyCvik(nazev ?? '', pak)),
+  'skryt-cvik': ({ id }) => { okno.close(); sVracenim(() => { stav.vlastniCviky.find((c) => c.id === id).skryty = true; }, 'Cvik už se nebude nabízet.'); },
+
+  /* data */
+  'zaloha-soubor': () => posliSoubor(new File([JSON.stringify(stav)], `gym-denik-${t.denKlic()}.json`, { type: 'application/json' })),
+  'zaloha-kopie': async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(stav)); hlaska('Záloha je zkopírovaná. Vlož ji třeba do Poznámek.'); } catch { hlaska('Kopírování se nepovedlo.'); }
+  },
+  'smazat-vse': () => potvrd('Smazat všechna data?', `Zmizí ${o.tvar(stav.treninky.length, 'trénink', 'tréninky', 'tréninků')}, plán i ranky.`, 'Smazat všechno', () => { location.hash = '#trenink'; sVracenim(() => { stav = d.prazdnyStav(); }, 'Data jsou smazaná.'); }),
+
+  aktualizovat: () => ui.novaVerze?.postMessage('aktualizovat'),
   zavrit: () => okno.close(),
   potvrdit: () => { const f = poPotvrzeni; okno.close(); f?.(); },
-  vratit: () => {
-    vratit?.();
-    vratit = null;
-    $('#hlaska').classList.remove('videt');
-    uloz();
-    kresli();
-  },
+  vratit: () => { vratit?.(); vratit = null; $('#hlaska').classList.remove('videt'); if (!upravovany) uloz(); kresli(); },
 };
 
 /* ---------- události ---------- */
 
+// Zapíše číslo do vybrané série a překreslí jen činku, ať se neztratí klávesnice.
+function zapis(co, hodnota, doPolicka = false) {
+  const c = bezici().cviky[ui.ci];
+  c.serie[ui.si][co] = hodnota;
+  if (doPolicka) $(`#v-${co}`).value = hodnota === null ? '' : o.cz(hodnota).replace(/\s/g, '');
+  $(`#h-${co}`).classList.remove('chyba');
+  if (c.serie[ui.si].hotovo && (hodnota === null || (co === 'opak' && !hodnota))) c.serie[ui.si].hotovo = false;
+  $('#kotouce').innerHTML = o.kotouce(d.najdiCvik(stav, c.cvikId), o.nabidka(stav, bezici(), ui.ci, ui.si).kg);
+  if (!upravovany) uloz();
+}
+
 document.addEventListener('click', (e) => {
   if (e.target === okno) return okno.close(); // klepnutí mimo okno
   const tl = e.target.closest('[data-akce]');
-  if (tl) AKCE[tl.dataset.akce]?.(tl.dataset);
+  if (tl && !tl.disabled) AKCE[tl.dataset.akce]?.({ ...tl.dataset });
 });
+
+document.addEventListener('focusin', (e) => { if (e.target.dataset?.pole) setTimeout(() => e.target.select?.(), 0); });
 
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.hledat) {
-    $(`#nalezene-${el.dataset.hledat}`).innerHTML = seznamCviku(el.value, el.dataset.hledat);
-  } else if (el.id === 'nazev-treninku') {
-    editor().nazev = el.value.trim();
-    if (!upravovany) uloz();
+    document.getElementById(`nalezene-${el.dataset.hledat}`).innerHTML = o.seznamCviku(stav, el.value, el.dataset.hledat);
   } else if (el.dataset.pole) {
-    const { pole, c, s } = el.dataset;
-    const cvik = editor().cviky[c];
-    const hodnota = pole === 'kg' ? d.cislo(el.value) : d.celeCislo(el.value);
-    cvik.serie[s][pole] = hodnota;
-    el.classList.toggle('chyba', el.value.trim() !== '' && hodnota === null);
-    // Odškrtnutá série bez čísla nedává smysl, tak se odškrtnutí zruší.
-    if (cvik.serie[s].hotovo && !(pole === 'opak' ? hodnota : hodnota !== null)) {
-      cvik.serie[s].hotovo = false;
-      el.closest('li').classList.remove('hotovo');
-      el.closest('li').querySelector('.odskrt').setAttribute('aria-pressed', 'false');
-    }
-    $(`#kotouce-${c}`).innerHTML = kotouceHtml(d.najdiCvik(stav, cvik.cvikId), vahaNaOse(cvik));
-    if (!upravovany) uloz();
+    const hodnota = el.dataset.pole === 'kg' ? d.cislo(el.value) : d.celeCislo(el.value);
+    zapis(el.dataset.pole, hodnota);
+    $(`#h-${el.dataset.pole}`).classList.toggle('chyba', el.value.trim() !== '' && hodnota === null);
+  } else if (el.id === 'n-vaha') {
+    ui.nastaveni.data.vaha = d.cislo(el.value, 300);
+  } else if (el.id === 'n-jmeno') {
+    ui.nastaveni.data.jmeno = el.value;
   }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.matches('.serie input, #nazev-treninku, .hledat')) e.target.blur();
+  if (e.key === 'Enter' && e.target.matches('[data-pole], .hledat[type=search]')) e.target.blur();
 });
 
 document.addEventListener('submit', (e) => {
   e.preventDefault();
   if (e.target.id === 'form-obnova') return obnovit($('#text-zalohy').value);
+  if (e.target.id === 'form-vaha') {
+    const kg = d.cislo($('#nova-vaha').value, 300);
+    if (!kg || kg < 25) return hlaska('Napiš váhu v kilogramech.');
+    return sVracenim(() => { stav.profil.vaha = kg; stav.vahy.push({ kdy: Date.now(), kg }); }, 'Váha je zapsaná.');
+  }
   if (e.target.id !== 'form-cvik') return;
   const nazev = $('#cvik-nazev').value.trim();
   if (!nazev) return $('#cvik-nazev').focus();
-  const cvik = { id: 'v-' + d.noveId(), nazev, partie: $('#cvik-partie').value, vybaveni: $('#cvik-vybaveni').value, skryty: false };
+  const cvik = { id: 'v-' + d.noveId(), nazev, sval: $('#cvik-sval').value, dalsi: [], vybaveni: $('#cvik-vybaveni').value, skryty: false };
   stav.vlastniCviky.push(cvik);
   uloz();
   if (e.target.dataset.pak === 'pouzit-cvik') return AKCE['pouzit-cvik'](cvik);
@@ -576,6 +522,7 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.id === 'rank-cvik') return otevri(SVALY[e.target.dataset.sval], o.oknoRanku(stav, e.target.dataset.sval, e.target.value), true);
   if (e.target.id !== 'soubor' || !e.target.files[0]) return;
   const text = await e.target.files[0].text();
   e.target.value = '';
@@ -586,43 +533,72 @@ document.addEventListener('change', async (e) => {
 window.addEventListener('storage', (e) => {
   if (e.key !== d.KLIC) return;
   stav = d.nacti(localStorage);
+  if (trenink && !bezici()) trenink = false;
+  if (trenink) naCvik(ui.ci);
   kresli();
 });
 
 /* ---------- vykreslení ---------- */
 
 const OBRAZOVKY = {
-  trenink: () => (stav.rozdelany ? kresliEditor() : kresliUvod()),
-  historie: kresliHistorii,
-  cviky: kresliCviky,
-  data: kresliData,
+  trenink: () => o.dnes(stav, ui, den, uklada),
+  plan: () => o.plan(stav, den),
+  ranky: () => o.ranky(stav, ui),
+  historie: () => o.historie(stav),
+  cviky: () => o.cviky(stav),
+  profil: () => o.profil(stav),
+  data: () => o.data(stav, veStrance),
 };
+const V_MENU = { cviky: 'historie', profil: null, data: null };
 
 function kresli(nahoru = false) {
-  const jmeno = location.hash.slice(1) in OBRAZOVKY ? location.hash.slice(1) : 'trenink';
-  main.innerHTML = upravovany ? kresliEditor() : OBRAZOVKY[jmeno]();
+  const hash = location.hash.slice(1);
+  const jmeno = Object.hasOwn(OBRAZOVKY, hash) ? hash : 'trenink';
+  let bezMenu = true;
+  if (trenink && bezici()) {
+    main.innerHTML = o.trenink(stav, bezici(), ui, Boolean(upravovany));
+  } else if (!stav.profil && jmeno === 'data') {
+    main.innerHTML = OBRAZOVKY.data();
+  } else if (!stav.profil && jeIphone && !zPlochy && !veStrance && !ui.bezInstalace) {
+    main.innerHTML = o.instalace();
+  } else if (!stav.profil || ui.nastaveni) {
+    ui.nastaveni ??= { krok: 0, data: { jmeno: '', dny: [0, 2, 4], uroven: 1, cil: 'svaly', vybaveni: 'posilovna', vaha: null, tabulka: 'muzi', pauza: 90 } };
+    main.innerHTML = o.uvodniNastaveni(ui.nastaveni, !stav.profil);
+  } else {
+    bezMenu = false;
+    main.innerHTML = OBRAZOVKY[jmeno]();
+    if (jmeno === 'trenink' && stav.rozdelany) {
+      main.querySelector('.obsah').insertAdjacentHTML('afterbegin', `<div class="zmena"><h3>Rozdělaný trénink čeká</h3><div class="rada"><button class="tl hlavni" data-akce="pokracovat">Pokračovat</button><button class="tl nebezpeci" data-akce="zahodit">Zahodit</button></div></div>`);
+    }
+  }
+  document.body.classList.toggle('bez-menu', bezMenu);
+  const vMenu = jmeno in V_MENU ? V_MENU[jmeno] : jmeno;
   for (const a of document.querySelectorAll('#menu a')) {
-    if (a.hash === `#${upravovany ? 'historie' : jmeno}`) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
+    if (a.hash === `#${vMenu}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   if (nahoru) window.scrollTo(0, 0);
 }
 
-let posledniHash = location.hash;
 window.addEventListener('hashchange', () => {
-  if (location.hash === posledniHash) return;
-  posledniHash = location.hash;
-  if (upravovany) {
-    const rozdelana = upravovany;
-    upravovany = null;
-    hlaska('Oprava se neuložila.', () => { upravovany = rozdelana; });
-  }
-  kresli(true);
+  if (okno.open) okno.close();
+  ui.nastaveni = stav.profil ? null : ui.nastaveni;
+  if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(() => kresli(true));
+  else kresli(true);
 });
 
-setInterval(() => {
-  if (stav.rozdelany && !upravovany && $('#cas')) $('#cas').textContent = delka(d.souhrn(stav.rozdelany).minut);
-}, 15000);
+// Po půlnoci nebo po návratu do aplikace: nový den, případně přeskládaný plán.
+function zkontrolujDen() {
+  if (document.hidden) return;
+  nechSvitit();
+  const dnes = t.denKlic();
+  if (dnes === den) return;
+  den = dnes;
+  ui.strana = null;
+  if (stav.profil) { t.srovnej(stav, den); uloz(); }
+  if (!trenink && !ui.nastaveni && !okno.open) kresli();
+}
+document.addEventListener('visibilitychange', zkontrolujDen);
+setInterval(zkontrolujDen, 30000);
 
 /* ---------- provoz bez internetu a nové verze ---------- */
 
@@ -630,18 +606,18 @@ setInterval(() => {
 if ('serviceWorker' in navigator && !veStrance && location.hostname !== 'localhost') {
   const melaVerzi = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (melaVerzi) location.reload(); });
-  navigator.serviceWorker.register('sw.js').then((r) => {
+  navigator.serviceWorker.register('sw.js').then((reg) => {
     const ohlas = () => {
-      if (!r.waiting || !navigator.serviceWorker.controller) return;
-      novaVerze = r.waiting;
-      if (!stav.rozdelany && !upravovany) kresli();
+      if (!reg.waiting || !navigator.serviceWorker.controller) return;
+      ui.novaVerze = reg.waiting;
+      if (!trenink && !ui.nastaveni && !okno.open) kresli();
     };
-    const sleduj = () => r.installing?.addEventListener('statechange', ohlas);
+    const sleduj = () => reg.installing?.addEventListener('statechange', ohlas);
     ohlas();
     sleduj();
-    r.addEventListener('updatefound', sleduj);
+    reg.addEventListener('updatefound', sleduj);
     // Podívat se po nové verzi hned a pak při každém návratu do aplikace.
-    const zkontroluj = () => { if (!document.hidden) r.update().catch(() => {}); };
+    const zkontroluj = () => { if (!document.hidden) reg.update().catch(() => {}); };
     zkontroluj();
     document.addEventListener('visibilitychange', zkontroluj);
   }).catch(() => {}); // bez service workeru aplikace funguje dál, jen potřebuje internet
@@ -650,4 +626,13 @@ if ('serviceWorker' in navigator && !veStrance && location.hostname !== 'localho
 // Poprosí prohlížeč, ať data nemaže, když dochází místo.
 navigator.storage?.persist?.().catch(() => {});
 
+/* ---------- start ---------- */
+
+if (stav.profil) { t.srovnej(stav, den); uloz(); }
+if (stav.rozdelany) {
+  trenink = true;
+  naPrvniNehotovy();
+  try { ui.pauza = JSON.parse(localStorage.getItem(KLIC_PAUZY)); } catch { ui.pauza = null; }
+  if (!(ui.pauza?.do > Date.now())) ui.pauza = null;
+}
 kresli();

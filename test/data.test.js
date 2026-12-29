@@ -2,18 +2,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as d from '../js/data.js';
-import { CVIKY, PARTIE, VYBAVENI } from '../js/cviky.js';
+import { CVIKY, SVALY, KLOUBY, VYBAVENI } from '../js/cviky.js';
 
 function falesneUloziste(obsah = {}) {
   return { obsah, getItem: (k) => obsah[k] ?? null, setItem: (k, v) => { obsah[k] = v; } };
 }
 const serie = (kg, opak, hotovo = true) => ({ kg, opak, hotovo });
-const trenink = (id, zacatek, cviky) => ({ id, nazev: '', zacatek, konec: zacatek + 3600000, cviky });
+const trenink = (id, zacatek, cviky) => ({ id, nazev: '', zacatek, konec: zacatek + 3600000, vaha: null, planDen: null, zlehka: false, cviky });
 
 test('knihovna cviků nemá dvojí id a zná jen platné partie a vybavení', () => {
   assert.equal(new Set(CVIKY.map((c) => c.id)).size, CVIKY.length);
   for (const c of CVIKY) {
-    assert.ok(PARTIE.includes(c.partie), c.id);
+    assert.ok(c.sval in SVALY, c.id);
+    assert.ok(c.dalsi.every((x) => x in SVALY || x in KLOUBY) && !c.dalsi.includes(c.sval), c.id);
+    assert.ok(Boolean(c.norma) !== Boolean(c.normaOpak), c.id);
     assert.ok(VYBAVENI.includes(c.vybaveni), c.id);
   }
 });
@@ -64,13 +66,6 @@ test('úprava starého tréninku nezmění čas jeho konce', () => {
   assert.equal(d.dokonci(t, 9e12).konec, t.konec);
 });
 
-test('nápověda bere stejnou sérii z minula, pak předchozí sérii', () => {
-  const minule = [serie(60, 8), serie(65, 6)];
-  assert.deepEqual(d.napoveda([], minule, 1), { kg: 65, opak: 6 });
-  assert.deepEqual(d.napoveda([serie(1, 1), serie(2, 2), serie(70, 5)], minule, 3), { kg: 70, opak: 5 });
-  assert.deepEqual(d.napoveda([], [], 0), { kg: null, opak: null });
-});
-
 test('historie cviku je od nejnovějšího a umí jen starší tréninky', () => {
   const stav = d.prazdnyStav();
   stav.treninky = [
@@ -100,17 +95,34 @@ test('hledání ignoruje háčky a velikost písmen', () => {
 
 test('skrytý vlastní cvik zmizí z nabídky, ale v historii má dál jméno', () => {
   const stav = d.prazdnyStav();
-  stav.vlastniCviky.push({ id: 'muj', nazev: 'Můj cvik', partie: 'Nohy', vybaveni: 'jiné', skryty: true });
+  stav.vlastniCviky.push({ id: 'muj', nazev: 'Můj cvik', sval: 'stehna', vybaveni: 'jiné', skryty: true });
   assert.equal(d.hledejCviky(stav, 'muj cvik').length, 0);
   assert.equal(d.najdiCvik(stav, 'muj').nazev, 'Můj cvik');
 });
 
 test('týden začíná pondělím, i když je neděle', () => {
   const nedele = new Date(2027, 0, 3, 20, 0).getTime();
+  assert.equal(d.pondeli(nedele).getDate(), 28);
   const stav = d.prazdnyStav();
-  stav.treninky.push(trenink('po', new Date(2026, 11, 28, 17, 0).getTime(), []));
-  const dny = d.tyden(stav, nedele);
-  assert.equal(dny[0].den, 28);
-  assert.deepEqual(dny.map((x) => x.cvicil), [true, false, false, false, false, false, false]);
-  assert.equal(dny[6].dnes, true);
+  stav.treninky.push(trenink('po', new Date(2026, 11, 28, 17, 0).getTime(), [{ cvikId: 'bench', serie: [serie(60, 8)] }]));
+  assert.deepEqual(d.serieTydnu(stav, 2, nedele).map((x) => x.serie), [0, 1]);
+});
+
+test('data z první verze aplikace se načtou a nic se neztratí', () => {
+  const stare = { verze: 1, rozdelany: null,
+    vlastniCviky: [{ id: 'v-1', nazev: 'Můj cvik', partie: 'Nohy', vybaveni: 'jiné', skryty: false }],
+    treninky: [trenink('a', 1000, [{ cvikId: 'bench', serie: [serie(60, 8)] }])] };
+  const nove = d.nacti(falesneUloziste({ [d.KLIC]: JSON.stringify(stare) }));
+  assert.equal(nove.profil, null);
+  assert.equal(nove.vlastniCviky[0].sval, 'stehna');
+  assert.deepEqual(nove.treninky[0].cviky, stare.treninky[0].cviky);
+});
+
+test('rekord se hlásí jen při překonání minulých tréninků', () => {
+  const stav = d.prazdnyStav();
+  const a = trenink('a', 1000, [{ cvikId: 'bench', serie: [serie(60, 8)] }]);
+  const b = trenink('b', 2000, [{ cvikId: 'bench', serie: [serie(62.5, 8)] }]);
+  stav.treninky = [a, b];
+  assert.deepEqual(d.rekordy(stav, a), []);
+  assert.equal(d.rekordy(stav, b)[0].serie.kg, 62.5);
 });
