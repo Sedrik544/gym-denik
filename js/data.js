@@ -8,6 +8,9 @@
 //     plan, bolesti,                   // popis je v trener.js
 //     vahy: [{ kdy, kg }],             // tělesná váha v čase
 //     vlastniCviky: [{ id, nazev, sval, vybaveni, skryty? }],
+//     zapasy: [{ id, den, souper, strely, goly }],   // florbal; strely a goly jsou null, dokud se zápas neodehraje
+//     reakce: [{ kdy, ms, chyceno }],  // výsledky reakčního testu
+//     bezTipu: true/false,             // jestli je schovaná nabídka brankářského režimu
 //     treninky: [trenink, ...],        // hotové tréninky
 //     rozdelany: trenink nebo null,    // trénink, který právě běží
 //   }
@@ -21,7 +24,7 @@ export const KLIC = 'gym-denik';
 export const VERZE = 2;
 
 export function prazdnyStav() {
-  return { verze: VERZE, profil: null, plan: null, bolesti: [], vahy: [], vlastniCviky: [], treninky: [], rozdelany: null };
+  return { verze: VERZE, profil: null, plan: null, bolesti: [], vahy: [], zapasy: [], reakce: [], bezTipu: false, vlastniCviky: [], treninky: [], rozdelany: null };
 }
 
 export function noveId() {
@@ -56,14 +59,16 @@ const STARE_PARTIE = { Prsa: 'prsa', Záda: 'zada', Ramena: 'ramena', Biceps: 'b
 
 export function opravProfil(p) {
   if (!p || !Array.isArray(p.dny) || !jeCislo(p.vaha)) return null;
-  const dny = [...new Set(p.dny)].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort().slice(0, 6);
+  const dnyVTydnu = (x) => [...new Set(Array.isArray(x) ? x : [])].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
+  const dny = dnyVTydnu(p.dny).slice(0, 6);
   if (!dny.length || p.vaha < 25 || p.vaha > 300) return null;
   const zeSeznamu = (x, seznam) => (seznam.includes(x) ? x : seznam[0]);
   return {
     jmeno: typeof p.jmeno === 'string' ? p.jmeno.trim().slice(0, 20) : '',
     dny, vaha: p.vaha,
     uroven: zeSeznamu(p.uroven, [1, 2, 3]),
-    cil: zeSeznamu(p.cil, ['svaly', 'sila', 'kondice']),
+    cil: zeSeznamu(p.cil, ['svaly', 'sila', 'kondice', 'brankar']),
+    florbal: dnyVTydnu(p.florbal), // dny, kdy je trénink s týmem
     vybaveni: zeSeznamu(p.vybaveni, ['posilovna', 'cinky', 'doma']),
     tabulka: zeSeznamu(p.tabulka, ['muzi', 'zeny']),
     pauza: jeCislo(p.pauza) && p.pauza >= 15 && p.pauza <= 600 ? p.pauza : 90,
@@ -76,7 +81,7 @@ function opravPlan(plan) {
   for (const [datum, d] of Object.entries(plan.dny)) {
     if (!jeDen(datum) || !d || !Array.isArray(d.cviky) || !['ceka', 'hotovo', 'vynechano', 'volno'].includes(d.stav)) continue;
     dny[datum] = {
-      typ: String(d.typ), stav: d.stav, navic: jeCislo(d.navic) ? d.navic : 0, ...(d.zlehka ? { zlehka: true } : {}),
+      typ: String(d.typ), stav: d.stav, navic: jeCislo(d.navic) ? d.navic : 0, ...(d.zlehka ? { zlehka: true } : {}), ...(d.lehky ? { lehky: true } : {}),
       cviky: d.cviky.filter((c) => c && jeText(c.cvikId) && Number.isInteger(c.serie) && c.serie > 0 && c.serie <= 10)
         .map((c) => ({ cvikId: c.cvikId, serie: c.serie, ...(jeText(c.duvod) ? { duvod: c.duvod } : {}), ...(c.navic ? { navic: 1 } : {}) })),
     };
@@ -128,6 +133,12 @@ export function zkontroluj(data) {
       .filter((b) => b && jeDen(b.od) && jeDen(b.do) && mista(b.mista).length)
       .map((b) => ({ mista: mista(b.mista), od: b.od, do: b.do })),
     vahy: (Array.isArray(data.vahy) ? data.vahy : []).filter((v) => v && jeCislo(v.kdy) && jeCislo(v.kg) && v.kg > 0).map(({ kdy, kg }) => ({ kdy, kg })),
+    zapasy: (Array.isArray(data.zapasy) ? data.zapasy : []).filter((z) => z && jeText(z.id) && jeDen(z.den)).map((z) => {
+      const odehrany = Number.isInteger(z.strely) && Number.isInteger(z.goly) && z.goly >= 0 && z.strely >= z.goly;
+      return { id: z.id, den: z.den, souper: typeof z.souper === 'string' ? z.souper.trim().slice(0, 40) : '', strely: odehrany ? z.strely : null, goly: odehrany ? z.goly : null };
+    }),
+    reakce: (Array.isArray(data.reakce) ? data.reakce : []).filter((m) => m && jeCislo(m.kdy) && jeCislo(m.ms) && m.ms >= 100 && jeCislo(m.chyceno)).map(({ kdy, ms, chyceno }) => ({ kdy, ms, chyceno })),
+    bezTipu: data.bezTipu === true,
     vlastniCviky: (Array.isArray(data.vlastniCviky) ? data.vlastniCviky : [])
       .filter((c) => c && jeText(c.id) && jeText(c.nazev))
       .map((c) => ({

@@ -19,6 +19,7 @@ Aplikace běží na https://sedrik544.github.io/gym-denik/
 | `js/obrazovky.js` | co je na které obrazovce |
 | `js/kresleni.js` | postava, odznaky, činka a grafy |
 | `js/app.js` | co dělají tlačítka |
+| `js/reakce.js` | reakční test brankáře |
 | `js/telo.js` | tvary svalů, cizí kresba (viz dole) |
 | `sw.js` | provoz bez internetu a nové verze |
 | `manifest.webmanifest`, `ikony/` | jméno a ikona na ploše telefonu |
@@ -37,6 +38,15 @@ Testy (potřebuješ Node.js 22 nebo novější): `npm test`.
 - Když něco bolí, zmizí všechny cviky, které to místo namáhají, i ty, kde jen pomáhá.
 - Když dáš ve všech sériích horní počet opakování, příště navrhne víc kg.
 
+## Brankářský režim
+
+Zapíná se v nastavení jako cíl „Florbalový brankář“.
+
+- Plán střídá odraz a nohy, horní tělo a rychlost v kleku. V den florbalu s týmem mají nohy o sérii míň.
+- Když přidáš zápas, den před ním a den zápasu jsou jen na rozhýbání. Silový trénink se přesune jinam.
+- Pět dovedností má vlastní rank: reakce (test v aplikaci), přesuny, vstávání, ruce a střed těla.
+- U zápasů se zapisují střely a góly, aplikace z nich počítá úspěšnost.
+
 ## Jak se počítá rank
 
 Odhad maxima z nejlepší série (Epleyho vzorec) ÷ tělesná váha ÷ norma cviku. Počítají se jen série od 3 opakování, aby rank nikoho nenutil zkoušet maximálky. Normy jsou přibližné a vymyšlené pro tuhle aplikaci, nejsou to oficiální tabulky. Celkový rank je průměr všech 11 svalů.
@@ -47,8 +57,9 @@ Odhad maxima z nejlepší série (Epleyho vzorec) ÷ tělesná váha ÷ norma cv
 - [x] **2. Na internetu** – vlastní adresa, ikona na ploše, provoz bez internetu
 - [x] **3. Trenér** – denní plán, vynechávání, bolest, časovač pauzy, návrh váhy
 - [x] **4. Ranky a pokrok** – rank každého svalu, kartička pro kamarády, grafy, rekordy, tělesná váha
-- [ ] **5. V posilovně** – vyzkoušet na skutečném iPhonu při tréninku a doladit
-- [ ] **6. Kamarádi** – zkouška s kamarády, míry těla
+- [x] **5. Brankář** – brankářský plán, zápasy, reakční test, brankářské ranky
+- [ ] **6. V posilovně** – vyzkoušet na skutečném iPhonu při tréninku a doladit
+- [ ] **7. Kamarádi** – zkouška s kamarády, míry těla
 
 ## Rozhodnutí
 

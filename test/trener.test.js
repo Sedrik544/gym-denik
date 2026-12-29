@@ -16,7 +16,7 @@ const svaly = (den) => den.cviky.map((c) => cvik(c.cvikId).sval);
 const pocetSerii = (stav, od) => Object.entries(stav.plan.dny).filter(([k]) => k >= od).flatMap(([, x]) => x.cviky).reduce((a, c) => a + c.serie, 0);
 
 test('plán jde složit pro každou kombinaci nastavení a nikdy neopakuje cvik v jednom dni', () => {
-  for (let n = 1; n <= 6; n++) for (const uroven of [1, 2, 3]) for (const vybaveni of ['posilovna', 'cinky', 'doma']) for (const cil of ['svaly', 'sila', 'kondice']) {
+  for (let n = 1; n <= 6; n++) for (const uroven of [1, 2, 3]) for (const vybaveni of ['posilovna', 'cinky', 'doma']) for (const cil of ['svaly', 'sila', 'kondice', 'brankar']) {
     const stav = novyStav({ dny: Array.from({ length: n }, (_, i) => i), uroven, vybaveni, cil });
     const dny = Object.values(stav.plan.dny).filter((x) => x.stav === 'ceka');
     assert.ok(dny.length >= n, `${n} dní`);

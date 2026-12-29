@@ -10,8 +10,9 @@ import * as d from './data.js';
 import * as t from './trener.js';
 import * as r from './ranky.js';
 import * as o from './obrazovky.js';
-import { DEFINICE, postavaDoObrazku } from './kresleni.js';
-import { SVALY } from './cviky.js';
+import { DEFINICE, postavaDoObrazku, radar } from './kresleni.js';
+import { SVALY, DOVEDNOSTI } from './cviky.js';
+import { spustReakci } from './reakce.js';
 
 const $ = (vyber) => document.querySelector(vyber);
 const main = $('#obrazovka');
@@ -38,6 +39,7 @@ try {
 const ui = {
   strana: null, stranaRanku: 'predek', novaVerze: null,
   ci: 0, si: 0, pauza: null, // cvik a série v tréninku, běžící pauza { do, delka }
+  prace: null, zmereno: false, // běžící série na čas { od, do }, a jestli už doběhla
   nastaveni: null, bolest: null, bezInstalace: false,
 };
 let upravovany = null; // kopie starého tréninku, když ho opravuješ
@@ -100,6 +102,8 @@ function prvniNehotova(serie) {
   return i < 0 ? Math.max(0, serie.length - 1) : i;
 }
 function naCvik(ci) {
+  ui.prace = null;
+  ui.zmereno = false;
   ui.ci = Math.max(0, Math.min(ci, bezici().cviky.length - 1));
   ui.si = prvniNehotova(bezici().cviky[ui.ci]?.serie ?? []);
 }
@@ -117,6 +121,7 @@ function spust(novy) {
     naPrvniNehotovy();
     uloz();
     okno.close();
+    $('#hlaska').classList.remove('videt');
     nechSvitit();
     kresli(true);
   };
@@ -203,9 +208,9 @@ function pripravZvuk() { // iPhone pustí zvuk jen tehdy, když vznikl po klepnu
     zvuk.resume?.();
   } catch { zvuk = null; }
 }
-function pipni() {
+function pipni(kolikrat = 3) {
   if (!zvuk) return;
-  [0, 0.18, 0.36].forEach((za, i) => {
+  [0, 0.18, 0.36].slice(0, kolikrat).forEach((za, i) => {
     const [ton, hlas] = [zvuk.createOscillator(), zvuk.createGain()];
     ton.frequency.value = i === 2 ? 1320 : 880;
     hlas.gain.setValueAtTime(0.25, zvuk.currentTime + za);
@@ -225,10 +230,37 @@ async function nechSvitit() {
   } catch { zamek = null; }
 }
 
+const PRIPRAVA = 5000; // než se dostaneš do kleku nebo do prkna
+function tikPrace() {
+  const ted = Date.now();
+  const { od, do: konec } = ui.prace;
+  if (ted >= konec) return konecPrace();
+  const bezi = ted >= od;
+  if (bezi && !ui.prace.pipl) { ui.prace.pipl = true; pipni(1); }
+  $('#pauza-nadpis').textContent = bezi ? 'Jedeš' : 'Připrav se';
+  $('#pauza-cas').textContent = String(Math.ceil(((bezi ? konec : od) - ted) / 1000));
+  $('#pauza-kruh').setAttribute('stroke-dashoffset', String(bezi ? 1 - (konec - ted) / (konec - od) : 0));
+}
+function konecPrace() {
+  const { od, do: konec } = ui.prace;
+  const cvik = d.najdiCvik(stav, bezici().cviky[ui.ci].cvikId);
+  const sekund = Math.floor((Math.min(Date.now(), konec) - od) / 1000);
+  ui.prace = null;
+  if (Date.now() >= konec) pipni();
+  if (cvik.jednotka === 's' && sekund >= 1) { // výdrž se zapíše sama
+    bezici().cviky[ui.ci].serie[ui.si].opak = sekund;
+    return hotovaSerie();
+  }
+  ui.zmereno = Date.now() >= konec; // u počítání ještě zapíšeš, kolik toho bylo
+  kresli(true);
+  if (ui.zmereno) hlaska('Kolik jich bylo? Zapiš počet.');
+}
+
 setInterval(() => {
   if (!trenink || upravovany || !stav.rozdelany) return;
   const cas = $('#cas');
   if (cas && !ui.pauza) cas.textContent = `${d.souhrn(stav.rozdelany).minut} min`;
+  if (ui.prace) return tikPrace();
   if (!ui.pauza) return;
   const zbyva = ui.pauza.do - Date.now();
   if (zbyva <= 0) {
@@ -285,6 +317,45 @@ async function kresliKarticku() {
   return new Promise((ok) => platno.toBlob(ok, 'image/png'));
 }
 
+// Brankářská karta: pětiúhelník dovedností, rank a úspěšnost zákroků.
+async function kresliBrankare() {
+  const ranky = r.rankyBrankare(stav);
+  const celkem = r.celkovyRank(ranky);
+  const barva = celkem?.barva ?? '#5a6068';
+  const b = r.bilance(stav.zapasy);
+  await document.fonts.ready;
+  const platno = document.createElement('canvas');
+  platno.width = 1080;
+  platno.height = 1920;
+  const c = platno.getContext('2d');
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, 1080, 1920);
+  const zar = c.createRadialGradient(540, 820, 0, 540, 820, 700);
+  zar.addColorStop(0, `${barva}4d`);
+  zar.addColorStop(1, '#00000000');
+  c.fillStyle = zar;
+  c.fillRect(0, 0, 1080, 1920);
+  const pis = (text, x, y, velikost, styl, zarovnani = 'left', max = 940) => {
+    c.font = `800 ${velikost}px Archivo, system-ui, sans-serif`;
+    c.fillStyle = styl;
+    c.textAlign = zarovnani;
+    c.fillText(text, x, y, max);
+  };
+  pis(`${stav.profil.jmeno ? `${stav.profil.jmeno}, ` : ''}florbalový brankář`, 70, 150, 48, '#9aa1aa');
+  pis(r.jmenoRanku(celkem), 66, 270, 128, celkem?.barva ?? '#f5f6f7');
+  const obrazek = new Image();
+  obrazek.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(radar(o.bodyRadaru(ranky), barva, { stupne: r.STUPNE, popisky: false }))}`;
+  await obrazek.decode();
+  c.drawImage(obrazek, 130, 370, 820, 820);
+  Object.entries(ranky).forEach(([dov, x], i) => {
+    pis(DOVEDNOSTI[dov], 70, 1300 + i * 82, 46, '#f5f6f7');
+    pis(r.jmenoRanku(x.rank), 1010, 1300 + i * 82, 46, x.rank?.barva ?? '#5a6068', 'right');
+  });
+  if (b.uspesnost !== null) pis(`Chyceno ${b.uspesnost.toLocaleString('cs-CZ', { maximumFractionDigits: 1 })} % střel, čistá konta: ${b.cista}`, 70, 1770, 40, '#f5f6f7');
+  pis('Gym deník', 1010, 1880, 34, '#5a6068', 'right');
+  return new Promise((ok) => platno.toBlob(ok, 'image/png'));
+}
+
 async function posliSoubor(soubor) {
   if (navigator.canShare?.({ files: [soubor] })) {
     try { return await navigator.share({ files: [soubor] }); } catch (e) { if (e.name === 'AbortError') return; }
@@ -318,17 +389,17 @@ const AKCE = {
   /* první spuštění a nastavení */
   'bez-instalace': () => { ui.bezInstalace = true; kresli(true); },
   nastaveni: () => { ui.nastaveni = { krok: 1, data: { ...stav.profil } }; kresli(true); },
-  den: ({ den: x }) => {
+  den: ({ den: x, co }) => {
     const { data } = ui.nastaveni;
     const i = Number(x);
-    if (!data.dny.includes(i) && data.dny.length >= 6) return hlaska('Jeden den nech na odpočinek.');
-    data.dny = data.dny.includes(i) ? data.dny.filter((y) => y !== i) : [...data.dny, i].sort();
+    if (co === 'dny' && !data.dny.includes(i) && data.dny.length >= 6) return hlaska('Jeden den nech na odpočinek.');
+    data[co] = data[co].includes(i) ? data[co].filter((y) => y !== i) : [...data[co], i].sort();
     kresli();
   },
   volba: ({ co, h }) => { ui.nastaveni.data[co] = CISELNE.has(co) ? Number(h) : h; kresli(); },
   krok: ({ o: kam }) => {
     const n = ui.nastaveni;
-    if (Number(kam) > 0 && n.krok === o.KROKY.length - 1) {
+    if (Number(kam) > 0 && n.krok === o.kroky(n.data).length - 1) {
       const profil = d.opravProfil(n.data);
       if (!profil) { $('#n-vaha').focus(); return hlaska('Napiš svou váhu v kilogramech.'); }
       const nova = profil.vaha !== stav.profil?.vaha;
@@ -362,10 +433,44 @@ const AKCE = {
   'boli-uloz': () => { okno.close(); ui.strana = null; sVracenim(() => t.nahlasBolest(stav, ui.bolest.mista, ui.bolest.dnu, den), 'Plán je upravený.'); },
   neboli: () => sVracenim(() => t.uzNeboli(stav, den), 'Super, zase počítám se vším.'),
 
+  /* brankář */
+  'zapnout-brankare': () => {
+    const data = { ...stav.profil, cil: 'brankar' };
+    ui.nastaveni = { krok: o.kroky(data).indexOf('florbal'), data };
+    kresli(true);
+  },
+  'skryt-tip': () => { stav.bezTipu = true; uloz(); kresli(); hlaska('Zapneš ho kdykoli v profilu, stačí změnit cíl.'); },
+  reakce: () => {
+    okno.close();
+    spustReakci((vysledek) => {
+      const predtim = r.rankyBrankare(stav).reakce.ms;
+      stav.reakce = [...stav.reakce, vysledek].slice(-300);
+      uloz();
+      kresli();
+      otevri('Dochytáno', o.oknoReakce(stav, vysledek, predtim));
+    });
+  },
+  dovednost: ({ dov }) => otevri(DOVEDNOSTI[dov], o.oknoDovednosti(stav, dov), true),
+  zmerit: ({ id }) => spust({ ...d.novyTrenink(), cviky: [{ cvikId: id, serie: [d.prazdnaSerie()] }] }),
+  zapas: ({ id }) => otevri(id ? 'Zápas' : 'Nový zápas', o.oknoZapasu(stav.zapasy.find((z) => z.id === id), den)),
+  'smazat-zapas': ({ id }) => { okno.close(); sVracenim(() => t.zrusZapas(stav, id, den), 'Zápas je smazaný.'); },
+  'sdilet-brankar': async () => {
+    try { await posliSoubor(new File([await kresliBrankare()], 'brankar.png', { type: 'image/png' })); } catch { hlaska('Kartu se nepovedlo vytvořit.'); }
+  },
+
   /* trénink */
+  'zacit-cas': () => {
+    const c = bezici().cviky[ui.ci];
+    const cvik = d.najdiCvik(stav, c.cvikId);
+    const sekund = cvik.cas ?? o.nabidka(stav, bezici(), ui.ci, ui.si).opak ?? 30;
+    pripravZvuk();
+    ui.prace = { od: Date.now() + PRIPRAVA, do: Date.now() + PRIPRAVA + sekund * 1000 };
+    kresli(true);
+  },
+  'konec-casu': konecPrace,
   odejit: () => { trenink = false; kresli(true); },
   'na-cvik': ({ c }) => { ui.pauza = null; ulozPauzu(); naCvik(Number(c)); kresli(true); },
-  'na-serii': ({ s }) => { ui.si = Number(s); kresli(); },
+  'na-serii': ({ s }) => { ui.si = Number(s); ui.zmereno = false; kresli(); },
   'serie-hotova': hotovaSerie,
   'vratit-serii': () => { bezici().cviky[ui.ci].serie[ui.si].hotovo = false; if (!upravovany) uloz(); kresli(); },
   dalsi: () => { posunDal(); kresli(true); },
@@ -374,7 +479,7 @@ const AKCE = {
     const tr = bezici();
     const cvik = d.najdiCvik(stav, tr.cviky[ui.ci].cvikId);
     const h = o.nabidka(stav, tr, ui.ci, ui.si);
-    const krok = co === 'opak' ? 1 : cvik.vybaveni === 'jednoručky' ? 1 : 2.5;
+    const krok = co === 'opak' ? (cvik.jednotka === 's' ? 5 : 1) : cvik.vybaveni === 'jednoručky' ? 1 : 2.5;
     const zaklad = h[co] ?? (co === 'opak' ? 7 : cvik.vybaveni === 'osa' ? 17.5 : 0);
     zapis(co, Math.min(1000, Math.max(co === 'opak' ? 1 : 0, zaklad + Number(smer) * krok)), true);
   },
@@ -501,6 +606,23 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('[data-pole], .hledat[type=search]')) e.target.blur();
 });
 
+function ulozZapas(id) {
+  const kdy = $('#z-den').value;
+  if (!kdy) return hlaska('Vyber den zápasu.');
+  let [strely, goly] = [d.celeCislo($('#z-strely').value, 300), d.celeCislo($('#z-goly').value, 300)];
+  if (kdy > den) strely = goly = null;
+  if ((strely === null) !== (goly === null)) return hlaska('Doplň střely i góly.');
+  if (strely !== null && goly > strely) return hlaska('Gólů nemůže být víc než střel.');
+  const stary = stav.zapasy.find((z) => z.id === id);
+  const novy = { id: id || d.noveId(), den: kdy, souper: $('#z-souper').value.trim(), strely, goly };
+  okno.close();
+  sVracenim(() => {
+    if (stary?.den === kdy) return Object.assign(stary, novy);
+    if (stary) t.zrusZapas(stav, id, den);
+    return t.pridejZapas(stav, novy, den);
+  }, kdy > den ? 'Zápas je uložený, plán s ním počítá.' : 'Zápas je uložený.');
+}
+
 document.addEventListener('submit', (e) => {
   e.preventDefault();
   if (e.target.id === 'form-obnova') return obnovit($('#text-zalohy').value);
@@ -509,6 +631,7 @@ document.addEventListener('submit', (e) => {
     if (!kg || kg < 25) return hlaska('Napiš váhu v kilogramech.');
     return sVracenim(() => { stav.profil.vaha = kg; stav.vahy.push({ kdy: Date.now(), kg }); }, 'Váha je zapsaná.');
   }
+  if (e.target.id === 'form-zapas') return ulozZapas(e.target.dataset.id);
   if (e.target.id !== 'form-cvik') return;
   const nazev = $('#cvik-nazev').value.trim();
   if (!nazev) return $('#cvik-nazev').focus();
@@ -522,6 +645,7 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.id === 'z-den') { $('#z-vysledek').hidden = e.target.value > den; return; }
   if (e.target.id === 'rank-cvik') return otevri(SVALY[e.target.dataset.sval], o.oknoRanku(stav, e.target.dataset.sval, e.target.value), true);
   if (e.target.id !== 'soubor' || !e.target.files[0]) return;
   const text = await e.target.files[0].text();
@@ -543,6 +667,7 @@ window.addEventListener('storage', (e) => {
 const OBRAZOVKY = {
   trenink: () => o.dnes(stav, ui, den, uklada),
   plan: () => o.plan(stav, den),
+  brankar: () => o.brankar(stav, den),
   ranky: () => o.ranky(stav, ui),
   historie: () => o.historie(stav),
   cviky: () => o.cviky(stav),
@@ -553,7 +678,7 @@ const V_MENU = { cviky: 'historie', profil: null, data: null };
 
 function kresli(nahoru = false) {
   const hash = location.hash.slice(1);
-  const jmeno = Object.hasOwn(OBRAZOVKY, hash) ? hash : 'trenink';
+  const jmeno = Object.hasOwn(OBRAZOVKY, hash) && (hash !== 'brankar' || t.jeBrankar(stav)) ? hash : 'trenink';
   let bezMenu = true;
   if (trenink && bezici()) {
     main.innerHTML = o.trenink(stav, bezici(), ui, Boolean(upravovany));
@@ -562,7 +687,7 @@ function kresli(nahoru = false) {
   } else if (!stav.profil && jeIphone && !zPlochy && !veStrance && !ui.bezInstalace) {
     main.innerHTML = o.instalace();
   } else if (!stav.profil || ui.nastaveni) {
-    ui.nastaveni ??= { krok: 0, data: { jmeno: '', dny: [0, 2, 4], uroven: 1, cil: 'svaly', vybaveni: 'posilovna', vaha: null, tabulka: 'muzi', pauza: 90 } };
+    ui.nastaveni ??= { krok: 0, data: { jmeno: '', dny: [0, 2, 4], uroven: 1, cil: 'svaly', florbal: [], vybaveni: 'posilovna', vaha: null, tabulka: 'muzi', pauza: 90 } };
     main.innerHTML = o.uvodniNastaveni(ui.nastaveni, !stav.profil);
   } else {
     bezMenu = false;
@@ -572,6 +697,7 @@ function kresli(nahoru = false) {
     }
   }
   document.body.classList.toggle('bez-menu', bezMenu);
+  $('#menu a[href="#brankar"]').hidden = !t.jeBrankar(stav);
   const vMenu = jmeno in V_MENU ? V_MENU[jmeno] : jmeno;
   for (const a of document.querySelectorAll('#menu a')) {
     if (a.hash === `#${vMenu}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');

@@ -15,7 +15,7 @@ test('knihovna cviků nemá dvojí id a zná jen platné partie a vybavení', ()
   for (const c of CVIKY) {
     assert.ok(c.sval in SVALY, c.id);
     assert.ok(c.dalsi.every((x) => x in SVALY || x in KLOUBY) && !c.dalsi.includes(c.sval), c.id);
-    assert.ok(Boolean(c.norma) !== Boolean(c.normaOpak), c.id);
+    assert.ok(c.brankar ? !c.norma && Boolean(c.normaOpak) === Boolean(c.dovednost) : Boolean(c.norma) !== Boolean(c.normaOpak), c.id);
     assert.ok(VYBAVENI.includes(c.vybaveni), c.id);
   }
 });

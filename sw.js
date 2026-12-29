@@ -4,7 +4,7 @@
 // Novou verzi pozná podle toho, že se změní VERZE. Tu nepiš ručně:
 // po každé změně aplikace spusť `npm run verze`.
 
-const VERZE = '0e6d81739c24';
+const VERZE = '9faa2ae1771b';
 const SOUBORY = [
   './',
   'manifest.webmanifest',
@@ -15,6 +15,7 @@ const SOUBORY = [
   'js/kresleni.js',
   'js/obrazovky.js',
   'js/ranky.js',
+  'js/reakce.js',
   'js/telo.js',
   'js/trener.js',
   'fonts/archivo-latin.woff2',

@@ -6,7 +6,7 @@
 //
 // Série pod 3 opakování se nepočítají. Rank tak nikoho nenutí zkoušet maximálky.
 
-import { CVIKY, SVALY } from './cviky.js';
+import { CVIKY, SVALY, DOVEDNOSTI } from './cviky.js';
 
 export const STUPNE = [
   { id: 'iron', nazev: 'Iron', od: 0, barva: '#7d838c' },
@@ -80,7 +80,7 @@ export function rankySvalu(stav, treninky = stav.treninky) {
     const vaha = t.vaha ?? stav.profil?.vaha;
     for (const c of t.cviky) {
       const cvik = PODLE_ID.get(c.cvikId);
-      if (!cvik) continue;
+      if (!cvik || cvik.brankar) continue;
       for (const s of c.serie) {
         if (!s.hotovo) continue;
         const skore = skoreSerie(cvik, s, vaha, stav.profil?.tabulka);
@@ -105,4 +105,55 @@ export function povyseni(stav, trenink) {
   return Object.keys(SVALY)
     .filter((s) => po[s].rank && (pred[s].rank?.poradi ?? -1) < po[s].rank.poradi)
     .map((s) => ({ sval: s, pred: pred[s].rank, po: po[s].rank }));
+}
+
+/* ---------- brankář ---------- */
+
+// Reakční test: medián zásahů v milisekundách. 430 ms = začátek Platinum.
+export const skoreReakce = (ms) => (ms > 0 ? (430 / ms) ** 1.3 : 0);
+export const reakceNaSkore = (skore) => Math.floor(430 / skore ** (1 / 1.3));
+export function median(cisla) {
+  const c = [...cisla].sort((a, b) => a - b);
+  const p = Math.floor(c.length / 2);
+  return c.length % 2 ? c[p] : Math.round((c[p - 1] + c[p]) / 2);
+}
+
+export const cvikDovednosti = (dovednost) => CVIKY.find((c) => c.dovednost === dovednost);
+
+// Rank každé brankářské dovednosti. Počítá se nejlepší výkon.
+export function rankyBrankare(stav, treninky = stav.treninky) {
+  const nej = Object.fromEntries(Object.keys(DOVEDNOSTI).map((d) => [d, { skore: 0 }]));
+  for (const m of stav.reakce) {
+    const skore = skoreReakce(m.ms);
+    if (skore > nej.reakce.skore) nej.reakce = { skore, ms: m.ms, kdy: m.kdy };
+  }
+  for (const t of treninky) {
+    for (const c of t.cviky) {
+      const cvik = PODLE_ID.get(c.cvikId);
+      if (!cvik?.dovednost) continue;
+      for (const s of c.serie) {
+        const skore = s.hotovo ? (s.opak ?? 0) / cvik.normaOpak : 0;
+        if (skore > nej[cvik.dovednost].skore) nej[cvik.dovednost] = { skore, cvikId: cvik.id, opak: s.opak, kdy: t.zacatek };
+      }
+    }
+  }
+  for (const x of Object.values(nej)) x.rank = rank(x.skore);
+  return nej;
+}
+
+// Které brankářské dovednosti si tréninkem polepšily.
+export function povyseniBrankare(stav, trenink) {
+  const pred = rankyBrankare(stav, stav.treninky.filter((t) => t.id !== trenink.id && t.zacatek <= trenink.zacatek));
+  const po = rankyBrankare(stav, stav.treninky.filter((t) => t.zacatek <= trenink.zacatek));
+  return Object.keys(DOVEDNOSTI)
+    .filter((d) => po[d].rank && (pred[d].rank?.poradi ?? -1) < po[d].rank.poradi)
+    .map((d) => ({ dovednost: d, pred: pred[d].rank, po: po[d].rank }));
+}
+
+// Součet za všechny odchytané zápasy.
+export function bilance(zapasy) {
+  const hotove = zapasy.filter((z) => z.strely !== null);
+  const strely = hotove.reduce((a, z) => a + z.strely, 0);
+  const goly = hotove.reduce((a, z) => a + z.goly, 0);
+  return { zapasu: hotove.length, strely, goly, uspesnost: strely ? (100 * (strely - goly)) / strely : null, cista: hotove.filter((z) => z.goly === 0).length };
 }

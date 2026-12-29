@@ -126,3 +126,42 @@ export function cara(body, popisek) {
     ${body.map((b) => `<circle cx="${px(b.x)}" cy="${py(b.y)}" r="${b === posledni ? 5 : 2.5}"/>`).join('')}
     <text x="${s - p + 8}" y="${py(y1) + 4}">${popisek(y1)}</text>${y1 - y0 > 0 ? `<text x="${s - p + 8}" y="${py(y0) + 4}">${popisek(y0)}</text>` : ''}</svg>`;
 }
+
+/* ---------- florbal ---------- */
+
+export const MICEK = `<svg viewBox="0 0 100 100" aria-hidden="true"><defs><radialGradient id="mic" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#fff"/><stop offset=".6" stop-color="#e4e8ec"/><stop offset="1" stop-color="#7f8892"/></radialGradient></defs>
+  <circle cx="50" cy="50" r="48" fill="url(#mic)"/>${[[50, 48, 9, 9], [28, 38, 7, 8.5], [70, 34, 7.5, 8], [36, 68, 8, 7.5], [66, 68, 8, 7.5], [48, 20, 8, 5], [14, 58, 4, 7], [87, 54, 4, 7.5], [50, 88, 7, 4], [22, 17, 4, 3.5], [78, 83, 4, 3.5]].map(([x, y, a, b]) => `<ellipse cx="${x}" cy="${y}" rx="${a}" ry="${b}" fill="#23272c"/>`).join('')}</svg>`;
+
+// Florbalová branka 160 × 115 cm zepředu, i se sítí dozadu.
+export function brana() {
+  const [L, P, H, D, l, p, h, d] = [14, 306, 14, 222, 52, 268, 52, 196]; // přední a zadní obdélník
+  const mezi = (a, b, t) => (a + (b - a) * t).toFixed(1);
+  const cary = [];
+  const c = (x1, y1, x2, y2) => cary.push(`M${x1} ${y1}L${x2} ${y2}`);
+  for (let i = 0; i <= 18; i++) { const t = i / 18; c(mezi(l, p, t), h, mezi(l, p, t), d); c(mezi(L, P, t), H, mezi(l, p, t), h); }
+  for (let i = 0; i <= 12; i++) { const t = i / 12; c(l, mezi(h, d, t), p, mezi(h, d, t)); c(L, mezi(H, D, t), l, mezi(h, d, t)); c(P, mezi(H, D, t), p, mezi(h, d, t)); }
+  for (const t of [0.25, 0.5, 0.75]) c(mezi(L, l, t), mezi(H, h, t), mezi(P, p, t), mezi(H, h, t));
+  return `<svg class="brana" viewBox="0 0 320 236" aria-hidden="true"><path d="${cary.join('')}" stroke="#fff" stroke-opacity=".17" stroke-width=".9" fill="none"/>
+    <path d="M${L} ${D}V${H}H${P}V${D}" fill="none" stroke="#a82405" stroke-width="13" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M${L} ${D}V${H}H${P}V${D}" fill="none" stroke="#ff4a1c" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M${L - 1.5} ${D}V${H - 1.5}H${P}" fill="none" stroke="#ffb49e" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity=".8"/></svg>`;
+}
+
+// Pětiúhelník dovedností. `body` = [{ nazev, skore, rank }], okraj je Titan.
+export function radar(body, barva, { stupne = [], popisky = true } = {}) {
+  const R = 100;
+  const bod = (i, r) => { const u = (i / body.length) * 2 * Math.PI; return [r * Math.sin(u), -r * Math.cos(u)]; };
+  const max = stupne.at(-1)?.od ?? 1.55;
+  const tvar = (f) => `M${body.map((b, i) => bod(i, f(b)).map((x) => x.toFixed(1)).join(' ')).join('L')}Z`;
+  const r = (b) => 7 + (R - 7) * Math.min(1, b.skore / max);
+  const kotvy = body.map((_, i) => { const x = bod(i, 1)[0]; return x > 0.3 ? 'start' : x < -0.3 ? 'end' : 'middle'; });
+  const texty = !popisky ? '' : body.map((b, i) => {
+    const [x, y] = bod(i, R + 13);
+    const dy = i === 0 ? -14 : 0;
+    return `<text x="${x.toFixed(1)}" y="${(y + dy).toFixed(1)}" text-anchor="${kotvy[i]}" fill="#f5f6f7" font-size="13" font-weight="750">${b.nazev}<tspan x="${x.toFixed(1)}" dy="15" fill="${b.rank?.barva ?? '#9aa1aa'}">${b.rank?.nazev ?? 'Bez ranku'}</tspan></text>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="radar" viewBox="${popisky ? '-190 -146 380 268' : '-112 -112 224 224'}" width="800" height="${popisky ? 564 : 800}" role="img" aria-label="Brankářské dovednosti">
+    <path d="${tvar(() => R)}" fill="#131518"/>${stupne.filter((s) => s.od).map((s) => `<path d="${tvar(() => 7 + (R - 7) * (s.od / max))}" fill="none" stroke="${s.barva}" stroke-opacity=".38" stroke-width="1"/>`).join('')}
+    ${body.map((_, i) => { const [x, y] = bod(i, R); return `<line x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#fff" stroke-opacity=".1"/>`; }).join('')}
+    <g class="radar-tvar"><path d="${tvar(r)}" fill="${barva}" fill-opacity=".34" stroke="${barva}" stroke-width="3" stroke-linejoin="round"/>${body.map((b, i) => { const [x, y] = bod(i, r(b)); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${b.rank?.barva ?? '#5a6068'}" stroke="#000" stroke-width="1.5"/>`; }).join('')}</g>${texty}</svg>`;
+}

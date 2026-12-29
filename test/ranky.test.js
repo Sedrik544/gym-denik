@@ -36,7 +36,7 @@ test('shyby počítají i vlastní váhu, kliky počítají opakování', () => 
 });
 
 test('co aplikace doporučí na další rank, na něj opravdu stačí', () => {
-  for (const c of CVIKY) for (const vaha of [50, 75, 110]) for (const tabulka of ['muzi', 'zeny']) for (const st of r.STUPNE.slice(1)) {
+  for (const c of CVIKY.filter((x) => !x.brankar)) for (const vaha of [50, 75, 110]) for (const tabulka of ['muzi', 'zeny']) for (const st of r.STUPNE.slice(1)) {
     const p = r.potreba(c, st.od, vaha, tabulka);
     if (p.kg === 0 && p.opak > 12) continue; // víc než 12 opakování už odhad síly nezvedá
     assert.ok(r.skoreSerie(c, s(p.kg ?? 0, p.opak), vaha, tabulka) >= st.od - 1e-6, `${c.id} ${vaha} ${st.id}`);
