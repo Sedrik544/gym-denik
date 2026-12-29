@@ -58,4 +58,4 @@ Odhad maxima z nejlepší série (Epleyho vzorec) ÷ tělesná váha ÷ norma cv
 
 ## Poděkování
 
-Tvary svalů v `js/telo.js` jsou z projektu [react-native-body-highlighter](https://github.com/HichamELBSI/react-native-body-highlighter), licence MIT, znění je v `js/telo-LICENSE.txt`. Písmo Archivo má licenci v `fonts/LICENSE-archivo.txt`.
+Tvary svalů v `js/telo.js` jsou z projektu [react-native-body-highlighter](https://www.npmjs.com/package/react-native-body-highlighter), licence MIT, znění je v `js/telo-LICENSE.txt`. Písmo Archivo má licenci v `fonts/LICENSE-archivo.txt`.
