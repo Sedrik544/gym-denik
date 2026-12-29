@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0b4fa8"/>
+  <rect x="78" y="241" width="356" height="30" rx="6" fill="#c3cad1"/>
+  <rect x="78" y="246" width="356" height="8" rx="4" fill="#f1f4f6"/>
+  <g id="p">
+    <rect x="150" y="136" width="56" height="240" rx="12" fill="#d0142c"/>
+    <path d="M150 286h56v78a12 12 0 0 1-12 12h-32a12 12 0 0 1-12-12z" fill="#a30f22"/>
+    <rect x="104" y="180" width="40" height="152" rx="10" fill="#ffd21f"/>
+    <path d="M104 274h40v48a10 10 0 0 1-10 10h-20a10 10 0 0 1-10-10z" fill="#d9ad00"/>
+  </g>
+  <use href="#p" transform="matrix(-1 0 0 1 512 0)"/>
+</svg>
